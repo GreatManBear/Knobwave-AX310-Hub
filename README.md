@@ -1,4 +1,4 @@
-# Knobwave
+# Knobwave - AX310 Hub
 
 A new app for the **AVerMedia Live Streamer AX310**. It turns the screen, knobs, buttons and lights into a small control
 deck for your Windows PC. No account, no Creator Central, no driver.
@@ -12,13 +12,13 @@ deck for your Windows PC. No account, no Creator Central, no driver.
 - **Security:** live cameras with sound, talk and spoken replies; locks, doors, alarms and detectors.
 - **PC:** load, temperatures, power plans.
 - **Apps:** programs, shortcuts, sounds, timers and more, on tiles you choose. The four buttons can do the same.
-- **Lights:** waves and other effects for the strip, buttons and knobs. Turn a knob and its ring shows the volume.
+- **Lights:** a rainbow turning inside every dial and along the strip, or other effects. Turn a knob and its ring shows the volume.
 
 ## Install
 
 Needs Windows 11 24H2.
 
-Download and run **Knobwave-Setup.exe** from the [latest release](https://github.com/GreatManBear/knobwave/releases/latest). It
+Download and run **Knobwave-Setup.exe** from the [latest release](https://github.com/GreatManBear/Knobwave-AX310-Hub/releases/latest). It
 starts with Windows if you like, and you can remove it under Settings > Apps. Prefer no installer? Unzip
 **Knobwave-win-x64.zip** and start `Knobwave.exe`.
 
