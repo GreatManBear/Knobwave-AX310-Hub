@@ -7,7 +7,7 @@ using Windows.Graphics.Capture;
 using Windows.Graphics.DirectX;
 using Windows.Graphics.DirectX.Direct3D11;
 using WinRT;
-namespace AX310Hub.Video;
+namespace Sixdeck.Video;
 
 /// Captures one window with Windows.Graphics.Capture, shrinking on the GPU before reading back.
 /// Works while the window is covered, not while it is minimised.
@@ -26,6 +26,12 @@ public sealed class WindowCapture : IDisposable
     public nint Window { get; }
 
     readonly Action onFrame;
+    /// Loads what the first capture needs, so opening the first camera or video does not hold up the page.
+    public static void Warm()
+    {
+        try { D3D11.D3D11CreateDevice(null, DriverType.Hardware, DeviceCreationFlags.BgraSupport, null!, out ID3D11Device? d, out ID3D11DeviceContext? c); c?.Dispose(); d?.Dispose(); _ = GraphicsCaptureSession.IsSupported(); foreach (var m in typeof(WindowCapture).GetMethods(System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)) System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(m.MethodHandle); }
+        catch (Exception e) { Log.Write("capture: " + e.Message); }
+    }
 
     public WindowCapture(nint hwnd, Action onFrame)
     {

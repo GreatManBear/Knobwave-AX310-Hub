@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
-namespace AX310Hub.Video;
+namespace Sixdeck.Video;
 
 public sealed record PlayerState(string Url, string Title, bool HasVideo, bool Filled, bool Typing, double Time, double Duration, bool Paused, double Rate, bool Ad, bool Captions)
 {
@@ -20,7 +20,7 @@ public sealed class WebPlayer : Form
     readonly SynchronizationContext ui; Task<CoreWebView2>? init; CoreWebView2Controller? controller; bool muted; readonly double zoom;
     public nint CaptureHandle { get; private set; }
     public volatile bool Ready; public volatile string? Error; public volatile PlayerState? State;
-    public event Action? Changed; public event Action<System.Text.Json.Nodes.JsonNode>? Home;
+    public double AllowMicUntil; public event Action? Changed; public event Action<System.Text.Json.Nodes.JsonNode>? Home;
 
     public WebPlayer(SynchronizationContext ui, string title = "AX310 web player", double zoom = 1)
     {
@@ -42,12 +42,14 @@ public sealed class WebPlayer : Form
     {
         Show(); CaptureHandle = Handle;
         // Keep rendering although no monitor shows the window; keep video out of overlays the capture handles poorly.
-        var opt = new CoreWebView2EnvironmentOptions("--disable-features=CalculateNativeWinOcclusion --disable-direct-composition-video-overlays --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --autoplay-policy=no-user-gesture-required");
-        var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AX310Hub", Environment.GetEnvironmentVariable("AX310_TEST") is null or "google" ? "WebView2" : "WebView2-test"), opt);
+        var opt = new CoreWebView2EnvironmentOptions("--disable-features=CalculateNativeWinOcclusion --disable-direct-composition-video-overlays --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --autoplay-policy=no-user-gesture-required" + (StandIn is null ? "" : " --use-fake-device-for-media-stream"));
+        var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Sixdeck", Environment.GetEnvironmentVariable("AX310_TEST") is null or "google" ? "WebView2" : "WebView2-test"), opt);
         controller = await env.CreateCoreWebView2ControllerAsync(Handle);
         controller.ShouldDetectMonitorScaleChanges = false; controller.RasterizationScale = 1; controller.ZoomFactor = zoom; controller.Bounds = new Rectangle(0, 0, 800, 480);
         var web = controller.CoreWebView2; web.IsMuted = muted;
         web.NewWindowRequested += (_, e) => { e.Handled = true; web.Navigate(e.Uri); };
+        // The microphone, for talking through a camera: only for Google Home and only just after "Hold to talk" was pressed.
+        web.PermissionRequested += (_, e) => { if (e.PermissionKind != CoreWebView2PermissionKind.Microphone) return; e.SavesInProfile = false; e.Handled = true; e.State = e.Uri.StartsWith("https://home.google.com/") && Ui.Engine.Now < AllowMicUntil ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny; };
         web.WebMessageReceived += (_, e) =>
         {
             if (e.Source.StartsWith("https://home.google.com/") && e.WebMessageAsJson.StartsWith("{\"home\"")) { try { Home?.Invoke(System.Text.Json.Nodes.JsonNode.Parse(e.WebMessageAsJson)!["home"]!); } catch (Exception x) when (x is JsonException or InvalidOperationException or KeyNotFoundException) { Log.Write("google home page: " + x.Message); } return; }
@@ -55,6 +57,7 @@ public sealed class WebPlayer : Form
             Changed?.Invoke();
         };
         static string Script(string name) { using var r = new StreamReader(typeof(WebPlayer).Assembly.GetManifestResourceStream(name)!); return r.ReadToEnd(); }
+        if (StandIn is not null) await web.AddScriptToExecuteOnDocumentCreatedAsync(File.ReadAllText(Path.Combine(StandIn, "server.js")));
         await web.AddScriptToExecuteOnDocumentCreatedAsync(Script("HomeScript.js").Replace("dry = false", Environment.GetEnvironmentVariable("AX310_TEST") is null || StandIn is not null ? "dry = false" : "dry = true"));
         if (StandIn is not null) web.SetVirtualHostNameToFolderMapping("home.google.com", StandIn, CoreWebView2HostResourceAccessKind.Allow);
         await web.AddScriptToExecuteOnDocumentCreatedAsync(Script("PlayerScript.js").Replace("auto: true", Config.Current.AutoFullscreenYouTube ? "auto: true" : "auto: false"));
@@ -72,13 +75,6 @@ public sealed class WebPlayer : Form
     /// Calls one of the functions PlayerScript.js puts in the page. userGesture lets the page accept it like a tap.
     public void Call(string js) => Post(w => w.CallDevToolsProtocolMethodAsync("Runtime.evaluate", JsonSerializer.Serialize(new { expression = "window.__ax&&__ax." + js, userGesture = true })), false);
     public void Eval(string js) => Post(w => w.ExecuteScriptAsync(js), false);
-    /// Runs a script that answers [from x, to x, y] and drags the mouse along it, for sliders that ignore anything else.
-    public void Drag(string js) => Post(async w =>
-    {
-        if (JsonSerializer.Deserialize<double[]?>(await w.ExecuteScriptAsync(js)) is not { Length: 3 } p) return;
-        Task Mouse(string type, double x, string button) => w.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent", JsonSerializer.Serialize(new { type, x, y = p[2], button, buttons = type == "mouseReleased" ? 0 : 1, clickCount = 1 }));
-        await Mouse("mousePressed", p[0], "left"); for (int i = 1; i <= 8; i++) { await Mouse("mouseMoved", p[0] + (p[1] - p[0]) * i / 8, "left"); await Task.Delay(16); } await Mouse("mouseReleased", p[1], "left");
-    }, false);
     public void Seek(double t) => Call(string.Create(CultureInfo.InvariantCulture, $"seek({t:0.##})"));
     public void Mute() { muted = true; Post(w => { w.IsMuted = true; return Task.CompletedTask; }, false); }
 
