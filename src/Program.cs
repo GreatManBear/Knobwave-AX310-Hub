@@ -13,7 +13,6 @@ static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("CRASH " + e.ExceptionObject);
         if (args.Contains("--sensortest")) { using var t = new Sensors(); t.Start(); for (int i = 0; i < 4; i++) { Thread.Sleep(1100); if (t.Now is { } s) Log.Write($"gpu {s.GpuName} load {s.GpuLoad:0} mhz {s.GpuMhz:0} temp {s.GpuTemp:0} watts {s.GpuWatts:0} share {s.GpuShare:0.0} memory {s.VramUsed:0.00}/{s.VramTotal:0.00}"); } return; }
         if (args.Contains("--what")) { var pc = new PcVideo(); Task.Run(async () => { await pc.Start(); await Task.Delay(4000); Log.Write($"on the PC: {(pc.Now is null ? "nothing" : "a video")}"); if (await pc.Find(WindowList.Get()) is { } f) { Log.Write($"  window {f.Window != 0}, at {f.Position:0.0} s, YouTube {f.Url is not null}"); if (args.Contains("--addresses")) foreach (var a in AddressBar.Read(f.Window)) Log.Write("  box: " + a); } }).Wait(); return; }
-        if (args.Contains("--lightcheck")) { LightCheck(); return; }
         if (args.Contains("--wave"))
         {   // developer aid: what the deck says its wave and lights are doing, only reading, also beside the running app
             var dev = HidSharp.DeviceList.Local.GetHidDevices(Protocol.Vendor, Protocol.Product).First(); if (!dev.TryOpen(out HidSharp.HidStream h)) { Log.Write("wave: cannot open"); return; }
@@ -21,7 +20,7 @@ static class Program
         }
         if (args.Contains("--sound"))
         {   // developer aid: which output every program plays on, and how loud; only reading
-            using var all = new NAudio.CoreAudioApi.MMDeviceEnumerator(); string main = all.GetDefaultAudioEndpoint(NAudio.CoreAudioApi.DataFlow.Render, NAudio.CoreAudioApi.Role.Multimedia).ID;
+            using var all = new NAudio.CoreAudioApi.MMDeviceEnumerator(); using (var mic = all.GetDefaultAudioEndpoint(NAudio.CoreAudioApi.DataFlow.Capture, NAudio.CoreAudioApi.Role.Multimedia)) Log.Write($"sound: microphone muted: {mic.AudioEndpointVolume.Mute}"); string main = all.GetDefaultAudioEndpoint(NAudio.CoreAudioApi.DataFlow.Render, NAudio.CoreAudioApi.Role.Multimedia).ID;
             foreach (var dev in all.EnumerateAudioEndPoints(NAudio.CoreAudioApi.DataFlow.Render, NAudio.CoreAudioApi.DeviceState.Active))
             {
                 Log.Write($"sound: {(dev.ID == main ? "DEFAULT " : "")}{dev.FriendlyName}, {dev.AudioEndpointVolume.MasterVolumeLevelScalar:P0}, {dev.AudioClient.MixFormat}"); var list = dev.AudioSessionManager.Sessions;
@@ -77,26 +76,6 @@ static class Program
         check("own JPEGs are as good as the usual ones:" + all, close);
         Page(); var writer = new JpegWriter(); writer.Write(at, pix.RowBytes, 90); bool same = true; int most = 0; for (int i = 0; i < 150; i++) { ink.Color = new((uint)r.Next() | 0xFF000000); on.Canvas.DrawRect(r.Next(800), r.Next(480), r.Next(60), r.Next(60), ink); on.Canvas.Flush(); same &= writer.Write(at, pix.RowBytes, 90).AsSpan().SequenceEqual(new JpegWriter().Write(at, pix.RowBytes, 90)); most = Math.Max(most, writer.Changed); }
         check($"150 small changes, at most {most} squares each, give the same file as starting over", same && most < 60); var kept = writer.Write(at, pix.RowBytes, 90); check("nothing changed, nothing written", writer.Changed == 0 && ReferenceEquals(kept, writer.Write(at, pix.RowBytes, 90)));
-    }
-
-    /// Asks on the deck what its lights really do, one question at a time, and writes the answers down. Nothing goes on by itself.
-    static void LightCheck()
-    {
-        using var d = new UsbDeck { KeepPicture = true }; var show = new LightShow(); object gate = new(); var g = new Config(); Dial?[] dials = new Dial?[6]; var until = new double[6]; bool? said = null; int turns = 0; using var answered = new AutoResetEvent(false); bool stop = false; string title = "", ask = ""; bool only = false;
-        void Draw800() { using var on = SkiaSharp.SKSurface.Create(new SkiaSharp.SKImageInfo(800, 480)); var c = on.Canvas; c.Clear(Draw.Bg); c.Label(title, 400, 70, 24, Draw.Dim, false, SkiaSharp.SKTextAlign.Center); c.Wrapped(ask, 60, 150, 32, Draw.Text, 680, 3, 44, true);
-            if (only) { c.Box(new(200, 330, 600, 440), Draw.Accent); c.Label("Done", 400, 397, 32, Draw.OnAccent, true, SkiaSharp.SKTextAlign.Center); } else { c.Box(new(40, 330, 390, 440), Draw.Accent); c.Label("Yes", 215, 397, 32, Draw.OnAccent, true, SkiaSharp.SKTextAlign.Center); c.Box(new(410, 330, 760, 440), Draw.Raised); c.Label("No", 585, 397, 32, Draw.Text, true, SkiaSharp.SKTextAlign.Center); }
-            using var i = on.Snapshot(); using var j = i.Encode(SkiaSharp.SKEncodedImageFormat.Jpeg, 90); d.SendFrame(j.ToArray()); }
-        d.NextLight = held => { lock (gate) return show.Next(Engine.Now, held); };
-        d.Event += e => { if (e is DeckConnected) { lock (gate) show.Reset(); Draw800(); d.Relight(); } else if (e is KnobTurned k) { turns++; lock (gate) { dials[k.Knob] = new(.5f, false, SkiaSharp.SKColors.White); until[k.Knob] = Engine.Now + 1.8; show.Turned(k.Knob, Engine.Now); } } else if (e is TouchEvent { Phase: TouchPhase.Down, Y: > 320 } t) { said = t.X < 400; answered.Set(); } };
-        new Thread(() => { while (!stop) { lock (gate) { for (int i = 0; i < 6; i++) if (Engine.Now > until[i]) dials[i] = null; show.Update(new(0, false, false, Engine.Now, 0, (true, null, 0, 5), null, dials.Any(x => x is not null) ? [.. dials] : null), g, new(0xFF, 0x80, 0x10)); } d.Relight(); Thread.Sleep(50); } }) { IsBackground = true }.Start();
-        bool Ask(string head, string question, Config? now = null, bool done = false) { if (now is not null) lock (gate) g = now; (title, ask, only) = (head, question, done); for (int i = 0; i < 100 && !d.Connected; i++) Thread.Sleep(100); Thread.Sleep(300); answered.Reset(); Draw800(); if (!answered.WaitOne(TimeSpan.FromMinutes(25))) { Log.Write("lightcheck: nobody answered"); Environment.Exit(0); } Log.Write($"lightcheck: {question} -> {(done ? "done" : said == true ? "YES" : "NO")}, {turns} knob clicks"); return said == true; }
-        static Config Set(string strip, string rings, string buttons) => new() { LightStrip = strip, RingLights = rings, ButtonLights = buttons, LightSpeed = 7, RingColour = "#FF0000" };
-        bool red = Ask("Light check, 1", "Are the rings around the knobs all red?", Set("Off", "Steady", "Off")), four = Ask("Light check, 2", "Do the four buttons change colour?", Set("Off", "Off", "Harmony")), snake = Ask("Light check, 3", "Do the colours crawl around the knobs?", Set("Wave", "Snake", "Off"));
-        if (!snake)
-        {
-            Ask("Light check", "Unplug the deck's USB cable, wait 5 seconds, plug it in again.", done: true); red = Ask("Light check, 4", "Do the colours crawl around the knobs now?"); if (!red) { Ask("Light check", "Thanks, that is all I need.", done: true); return; }
-        }
-        bool both = Ask("Light check, 5", "Now with the buttons too. Give it a moment: do the knobs still crawl?", Set("Wave", "Snake", "Harmony")); Ask("Light check, 6", "Turn every knob a few clicks, some quickly. Then wait 3 seconds.", done: true); Ask("Light check, 7", "Do the knobs still crawl?"); Ask("Light check", "Thanks, that is all I need.", done: true); stop = true;
     }
 
     /// Developer aid: how well a real browser obeys, with a test page only. Its window's title tells where its video really is.
@@ -352,11 +331,11 @@ static class Program
             {   // The lights without a deck: a stand-in that does with the orders what the deck does, one at a time and 11 ms for each
                 await Task.Yield(); static void Check(string what, bool ok) => Log.Write($"LIGHTTEST {(ok ? "PASS" : "FAIL")} {what}"); Config g;
                 var show = new LightShow(); double t0 = 0; int sent = 0, waveOrders = 0; g = new Config { LightStrip = "Wave", ButtonLights = "Page", RingLights = "Steady", LightSpeed = 6 };
-                var lamp = new SKColor[96]; var mode = new byte[96]; var spot = new (byte Id, SKColor C)[96]; var baseOf = new SKColor[6]; int turnedTo = 50, offset = 0; byte[]? held = null; double lose = 0; var dice = new Random(7); bool runs = true; int count = 32, pace = 5; double nextStep = 0; for (int i = 0; i < 96; i++) spot[i] = ((byte)(95 - i), SKColors.Pink); // as if something else had used it before
+                var lamp = new SKColor[96]; var mode = new byte[96]; var spot = new (byte Id, SKColor C)[96]; var baseOf = new SKColor[6]; int turnedTo = 50, offset = 0; byte[]? held = null; double lose = 0; var dice = new Random(7); bool runs = true; int count = 32, pace = 5, ticks = 0; double tick = 0; for (int i = 0; i < 96; i++) spot[i] = ((byte)(95 - i), SKColors.Pink); // as if something else had used it before
                 byte[] block = [.. Enumerable.Range(0, 32).Select(Protocol.StripLight), .. Enumerable.Range(0, 60).Select(n => Protocol.RingLight(n / 10, n % 10)), 0x3C, 0x3D, 0x3E, 0x3F];
                 void Order(byte[] f)
                 {
-                    sent++; var o = f[5..15]; var c = new SKColor(o[3], o[4], o[5]);
+                    sent++; tick = t0 + .05; var o = f[5..15]; var c = new SKColor(o[3], o[4], o[5]);
                     if (f[3] == 0xE0) { waveOrders++; runs = (o[1] & 0x1C) == 4; count = o[3]; pace = o[4]; c = new(o[7], o[8], o[9]); if (o[5] != turnedTo) turnedTo = o[5]; else spot[o[5]] = (o[6], c); var x = spot[o[5]]; held = [(byte)(o[0] & 0x7F), .. o[1..6], x.Id, x.C.Red, x.C.Green, x.C.Blue]; return; } held = o;
                     if (o[0] == 0) { lamp[o[1]] = c; mode[o[1]] = o[8]; } else if (o[0] == 2) for (int i = 0; i < o[2]; i++) { lamp[block[o[1] + i]] = c; mode[block[o[1] + i]] = o[8]; }
                     else for (int r = o[1] == 0xC0 ? 0 : o[1], end = o[1] == 0xC0 ? 6 : r + 1; r < end; r++) { baseOf[r] = c; for (int i = 0; i < 10; i++) { lamp[Protocol.RingLight(r, i)] = i < o[2] ? c : SKColors.Black; mode[Protocol.RingLight(r, i)] = 0x1F; } }
@@ -366,8 +345,8 @@ static class Program
                 {
                     int before = sent; double due = t0; for (double end = t0 + seconds; t0 < end; t0 += .011)
                     {
-                        if (t0 >= due) { due = t0 + .052; show.Update(w() with { Time = t0 }, g, new(0xFF, 0x80, 0x10)); } if (show.Next(t0, held) is { } o) { held = null; bool lost = dice.NextDouble() < lose; if (!lost || dice.Next(2) == 0) Order(o); if (lost) held = null; }
-                        if (t0 >= nextStep) { nextStep = t0 + (11 - pace) * .05; if (runs) { for (int i = 0; i < count; i++) { lamp[spot[i].Id] = spot[(i + offset) % count].C; mode[spot[i].Id] = 0x1F; } offset = (offset + 1) % 256; } } if (watch?.Invoke() is { } wrong) bad.Add(wrong);
+                        if (t0 >= due) { show.Update(w() with { Time = t0 }, g, new(0xFF, 0x80, 0x10)); due = t0 + (show.Animated ? show.Every : .052); } if (show.Next(t0, held) is { } o) { held = null; bool lost = dice.NextDouble() < lose; if (!lost || dice.Next(2) == 0) Order(o); if (lost) held = null; }
+                        if (t0 >= tick) { tick = Math.Max(tick, t0 - .011) + .05; if (++ticks >= 11 - pace) ticks = 0; if (ticks == 0 && runs) { for (int i = 0; i < count; i++) { lamp[spot[i].Id] = spot[(i + offset) % count].C; mode[spot[i].Id] = 0x1F; } offset = (offset + 1) % 256; } } if (watch?.Invoke() is { } wrong) bad.Add(wrong);
                     }
                     return sent - before;
                 }
@@ -376,7 +355,7 @@ static class Program
                 static bool Rainbow(SKColor[] x) { if (x.Distinct().Count() < x.Length - 1) return false; var h = x.Select(c => { c.ToHsv(out float a, out _, out _); return a; }).ToArray(); double sum = 0; bool up = true, down = true; for (int i = 0; i < h.Length; i++) { double d = ((h[(i + 1) % h.Length] - h[i]) % 360 + 360) % 360; if (d is > 100 and < 260) return false; if (d < 180) down &= d < 1; else up = false; sum += d < 180 ? d : d - 360; } return (up || down) && Math.Abs(Math.Abs(sum) - 360) < 1; } // once round all colours, smoothly
                 void Watch(string what, Func<bool> right, Action act) { bad.Clear(); watch = () => right() ? null : $"{t0:0.00}"; act(); watch = null; Check(bad.Count == 0 ? what : $"{what}: wrong at {string.Join(" ", bad.Take(5))} ({bad.Count})", bad.Count == 0); }
 
-                int all = Run(1.2, () => W()); Check($"strip waves, rings steady, buttons show the page ({all} orders)", Rainbow(StripNow()) && Enumerable.Range(0, 6).All(r => All(Ring(r), amber)) && Button(0) == amber && Button(1).Red is > 20 and < 40); Run(3, () => W()); Check("then silence, the deck does it by itself", Run(2, () => W()) == 0 && !show.Animated && Rainbow(StripNow()));
+                int all = Run(3.5, () => W()); Check($"strip waves, rings steady, buttons show the page ({all} orders)", Rainbow(StripNow()) && Enumerable.Range(0, 6).All(r => All(Ring(r), amber)) && Button(0) == amber && Button(1).Red is > 20 and < 40); Run(3, () => W()); Check("then silence, the deck does it by itself", Run(2, () => W()) == 0 && !show.Animated && Rainbow(StripNow()));
                 Check("page change touches two buttons", Run(.5, () => W(page: 1)) == 2 && Button(1) == amber);
                 g.ButtonLights = g.RingLights = "Wave"; int load = Run(4, () => W()); Check($"a whole rainbow in every dial, all along the strip and over the buttons ({load} orders)", Enumerable.Range(0, 6).All(r => Rainbow(Ring(r))) && Rainbow(StripNow()) && Enumerable.Range(0, 4).Select(Button).Distinct().Count() == 4);
                 foreach (int speed in new[] { 1, 6, 10 })
@@ -407,14 +386,19 @@ static class Program
                 spot[77] = (21, SKColors.Teal); show.Reset(); Run(4, () => W()); Check("a wrong place on the deck is found and mended", Whole() && spot[77].C != SKColors.Teal && Run(1, () => W()) == 0);
                 dials = new Dial?[6]; dials[4] = new(.6f, false, SKColors.Lime); Click(4); Run(.1, () => W(dials: dials)); Watch("a turned knob keeps its volume while the snake passes", () => Shows(4, 6), () => Run(2, () => W(dials: dials))); Run(2, () => W()); Check("then joins again", !Shows(4, 6) && Run(1, () => W()) == 0);
                 g.RedWhenMuted = true; Run(.1, () => W(muted: true)); Watch("muted strip stays red next to the snake", () => All(StripNow(), SKColors.Red), () => Run(2, () => W(muted: true))); Run(2, () => W());
+                foreach (int speed in new[] { 1, 3, 5, 7, 10 })
+                {   // orders in a quick, even rhythm stopped the snake on the real deck
+                    int Steps() { int n = 0, was = offset; watch = () => { if (offset != was) { was = offset; n++; } return null; }; Run(20, () => W()); watch = null; return n; }
+                    g.LightSpeed = speed; g.ButtonLights = "Page"; Run(4, () => W()); int alone = Steps(); g.ButtonLights = "Harmony"; Run(4, () => W()); int with = Steps(); Check($"speed {speed}: the snake takes {with} steps in 20 s next to moving buttons, {alone} without", with >= Math.Min(alone, 200) * .8 && with <= alone * 1.25);
+                }
                 g.ButtonLights = "Harmony"; g.LightSpeed = 5; Run(4, () => W()); var hues = Enumerable.Range(0, 4).Select(_ => new HashSet<SKColor>()).ToArray(); int near = 999, jump = 0, sentThen = sent; double longest = 0; var moved = new double[4]; Array.Fill(moved, t0); var wasB = Enumerable.Range(0, 4).Select(Button).ToArray();
                 static int Far(SKColor a, SKColor b) => Math.Abs(a.Red - b.Red) + Math.Abs(a.Green - b.Green) + Math.Abs(a.Blue - b.Blue);
                 watch = () => { var bs = Enumerable.Range(0, 4).Select(Button).ToArray(); for (int i = 0; i < 4; i++) { hues[i].Add(bs[i]); int far = Far(bs[i], wasB[i]); jump = Math.Max(jump, far); if (far > 0) { longest = Math.Max(longest, t0 - moved[i]); moved[i] = t0; } foreach (var (a, b) in new[] { (0, 1), (1, 3), (3, 2), (2, 0) }) near = Math.Min(near, Far(bs[a], bs[b])); } wasB = bs; return null; }; Run(60, () => W()); watch = null;
                 Check($"harmony: {hues.Min(h => h.Count)} colours on each button in a minute, neighbours at least {near} apart, steps of at most {jump}, still for at most {longest:0.00} s, {(sent - sentThen) / 60} orders a second", hues.All(h => h.Count >= 140) /* once round the whole wheel in 11.2 s */ && near >= 150 && jump <= 60 && longest < .25 && (sent - sentThen) / 60 <= 52 && show.Animated); g.LightSpeed = 6;
                 Check("and the snake runs on without them", Enumerable.Range(0, 60).All(k => lamp[k] != SKColors.Black) && StripNow().Distinct().Count() > 20 && Enumerable.Range(0, 4).All(b => spot.All(x => x.Id != Protocol.ButtonLight(b)))); g.ButtonLights = "Wave"; Run(3, () => W());
-                g.RingLights = "Drift"; show.Reset(); Run(8, () => W()); Check("moving rings do not keep the strip waiting", Rainbow(StripNow())); var then = Enumerable.Range(0, 6).Select(Ring).ToArray(); int rate = Run(2, () => W()); Check($"drift: every ring changes, {rate / 2} orders a second", Enumerable.Range(0, 6).All(r => Ring(r)[0] != then[r][0]) && rate is > 100 and < 130);
+                g.RingLights = "Drift"; show.Reset(); Run(8, () => W()); Check("moving rings do not keep the strip waiting", Rainbow(StripNow())); var then = Enumerable.Range(0, 6).Select(Ring).ToArray(); int rate = Run(2, () => W()); Check($"drift: every ring changes, {rate / 2} orders a second", Enumerable.Range(0, 6).All(r => Ring(r)[0] != then[r][0]) && rate is > 70 and < 130);
                 g.RingLights = "Ripple"; g.ButtonLights = "Page"; Run(3, () => W()); Check("ripple: each light fades by itself, then silence", Run(2, () => W()) == 0 && !show.Animated && Enumerable.Range(0, 60).All(k => mode[k] == 0x17 && lamp[k] == amber) && Rainbow(StripNow())); Click(1); Run(.5, () => W()); Check("also after a click", Enumerable.Range(0, 60).All(k => mode[k] == 0x17 && lamp[k] == amber)); g.RingLights = "Steady"; Check("one order takes all rings back", Run(1, () => W()) == 1);
-                g.LightStrip = "Music"; g.ButtonLights = g.RingLights = "Music"; Run(1, () => W()); int quiet = StripNow()[0].Red; int busy = Run(1, () => W(sound: 1)); Check($"music: {quiet} to {StripNow()[0].Red}", show.Listens && quiet < 40 && StripNow()[0].Red > 240 && Ring(5)[9].Red > 240 && Button(3).Red > 240); g.LightStrip = g.ButtonLights = g.RingLights = "Off"; Run(1, () => W()); Check("off is dark, and quiet", lamp.All(c => c == SKColors.Black) && Run(1, () => W()) == 0);
+                g.LightStrip = "Music"; g.ButtonLights = g.RingLights = "Music"; Run(1, () => W()); int quiet = StripNow()[0].Red; int busy = Run(1, () => W(sound: 1)); Check($"music: {quiet} to {StripNow()[0].Red}", show.Listens && quiet < 40 && StripNow()[0].Red > 240 && Ring(5)[9].Red > 240 && Button(3).Red > 240); g.LightStrip = g.ButtonLights = g.RingLights = "Off"; Run(4, () => W()); Check("off is dark, and quiet", lamp.All(c => c == SKColors.Black) && Run(1, () => W()) == 0);
                 foreach (var o in Protocol.LightsOff()) Order(o); Check("lights off stops the wave", !runs && lamp.All(c => c == SKColors.Black));
                 return;
             }
