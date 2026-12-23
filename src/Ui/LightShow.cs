@@ -78,6 +78,9 @@ public sealed class LightShow
     public bool Animated { get; private set; } public bool Listens { get; private set; } /// Seconds until the next step.
     public double Every { get; private set; } = .052;
 
+    /// Starts the wave over, so a change on the Lights page also helps when the deck got stuck.
+    string chosen = ""; bool fresh;
+    void Chosen(string now, int pace) { if (now + pace == chosen) return; bool first = chosen == "", other = !chosen.StartsWith(now); chosen = now + pace; if (first) return; if (other) { Array.Clear(had); Array.Clear(sure); at = -1; } fresh = true; }
     /// After a reconnect nothing is known about the deck.
     public void Reset() { lock (gate) { engine = null; at = -1; last = null; stripHad = null; Array.Clear(had); Array.Clear(sure); foreach (var x in new[] { buttonsHad, ringsHad, tipsHad, fadesHad }) Array.Clear(x); } }
     /// At every click the deck paints over the ring by itself, so it needs its lights again: at once, and once more in case the two crossed.
@@ -113,7 +116,7 @@ public sealed class LightShow
         if (w.Left <= 0) w = w with { Own = dark, Dials = null, Flash = false, Muted = false };
         lock (gate)
         {
-            string stripMode = Known(g.LightStrip, StripEffects), buttonMode = Known(g.ButtonLights, ButtonEffects), ringMode = Known(g.RingLights, RingEffects);
+            string stripMode = Known(g.LightStrip, StripEffects), buttonMode = Known(g.ButtonLights, ButtonEffects), ringMode = Known(g.RingLights, RingEffects); Chosen($"{stripMode == "Wave"}/{buttonMode == "Wave"}/{(ringMode is "Snake" or "Wave" ? ringMode : "")}/", g.LightSpeed);
             double bright = g.LightBrightness / 100.0 * (w.Left > 0 ? w.Left : 1), rate = .03 + g.LightSpeed * .025 /* turns a second */; int stripSpeed = speed = g.LightSpeed; SKColor stripColour = Colour(g.StripColour, theme);
             if (stripMode == "Windows") { (stripMode, stripColour, stripSpeed) = !w.Windows.On ? ("Off", stripColour, speed) : (w.Windows.Effect switch { 0 => "Steady", 1 => "Pulse", _ => "Wave" }, w.Windows.Colour ?? theme, w.Windows.Speed); }
             level = Math.Max(w.Sound, level * .72f); double beat = .06 + .94 * Math.Sqrt(Math.Clamp(level, 0, 1)), breath = .1 + .9 * (.5 - .5 * Math.Cos(w.Time * rate * 4 * Math.PI));
@@ -187,7 +190,10 @@ public sealed class LightShow
         {
             bool Right(int i) => had[i] is { } h && (waving[Group(h.Light)] || leave && Group(h.Light) == 7);
             int run = 0; while (any && run < Places && Right(run)) run++; run = run == Places ? Places : run >= Period ? Period : 0;
-            var want = (run > 0, Math.Max(run, Period), speed); if (engine != want) { engine = want; return Fill(Math.Max(0, at)); }
+            var want = (run > 0, Math.Max(run, Period), speed); if (engine != want || fresh)
+            {   // a running wave whose length changes under it can get stuck (seen once, 2026-12-23, while the deck still called it running): stop it first, then let it start again
+                engine = want.Item1 && engine is { Run: true } e && (fresh || e.Count != want.Item2) ? (false, want.Item2, want.Item3) : want; fresh = false; return Fill(Math.Max(0, at));
+            }
         }
         // 2. A knob in your hand.
         for (int i = 0; i < 6; i++) if (dial[i]) { if (!Same(rings[i], ringsHad[i])) { tipsHad[i] = null; return ringsHad[i] = rings[i]; } if (!Same(tips[i], tipsHad[i])) return tipsHad[i] = tips[i]; }

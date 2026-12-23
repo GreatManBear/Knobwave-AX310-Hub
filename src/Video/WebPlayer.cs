@@ -6,7 +6,7 @@ namespace Knobwave.Video;
 public sealed record PlayerState(string Url, string Title, bool HasVideo, bool Filled, bool Typing, double Time, double Duration, bool Paused, double Rate, bool Ad, bool Captions)
 {
     /// Where the text field being typed in ends, from the top of the page.
-    public double TypingY { get; init; } public string Quality { get; init; } = "";
+    public double TypingY { get; init; } public string Quality { get; init; } = ""; public double Volume { get; init; } = -1;
     public double At { get; init; } = Ui.Engine.Now;
     /// Reported about twice a second; run it forward in between.
     public double Position => Paused ? Time : Math.Min(Duration > 0 ? Duration : double.MaxValue, Time + (Ui.Engine.Now - At) * Rate);
@@ -55,7 +55,9 @@ public sealed class WebPlayer : Form
         {
             if (e.Source.StartsWith("https://home.google.com/") && e.WebMessageAsJson.StartsWith("{\"home\"")) { try { Home?.Invoke(System.Text.Json.Nodes.JsonNode.Parse(e.WebMessageAsJson)!["home"]!); } catch (Exception x) when (x is JsonException or InvalidOperationException or KeyNotFoundException) { Log.Write("google home page: " + x.Message); } return; }
             try { State = JsonSerializer.Deserialize<PlayerState>(e.WebMessageAsJson, Config.Json); } catch (JsonException) { return; }
-            if (startAt is { } v && State is { HasVideo: true, Paused: false }) { startAt = null; Call(string.Create(CultureInfo.InvariantCulture, $"volume({v:0.###})")); _ = Task.Delay(150).ContinueWith(_ => Post(x => { x.IsMuted = muted || quiet; return Task.CompletedTask; }, false)); }
+            // Every video is as loud as the one in the PC's browser. Pages have a volume of their own, so look at what they say and set it again if it differs.
+            if (Level is { } l && State is { HasVideo: true, Volume: >= 0 } s && Math.Abs(s.Volume - l) > .012 && Ui.Engine.Now - levelled > .4) { levelled = Ui.Engine.Now; Call(string.Create(CultureInfo.InvariantCulture, $"volume({l:0.###})")); Log.Write($"video volume: {s.Volume:P0} here, now {l:P0}"); }
+            if (startAt is { } v && State is { HasVideo: true, Paused: false }) { startAt = null; _ = Task.Delay(150).ContinueWith(_ => Post(x => { x.IsMuted = muted || quiet; return Task.CompletedTask; }, false)); }
             if (State is { HasVideo: true, Paused: false, Quality: not ("" or "unknown") } q && q.Quality != noted) Log.Write($"video quality: {noted = q.Quality}");
             Changed?.Invoke();
         };
@@ -68,15 +70,17 @@ public sealed class WebPlayer : Form
         return web;
     }
 
-    public void Open(string url) => Post(w => { State = null; quiet = false; if (startAt is null) w.IsMuted = muted; w.Navigate(url); return Task.CompletedTask; });
+    public void Open(string url) { if (Level is { } l) { Open(url, l); return; } Post(w => { State = null; quiet = false; startAt = null; w.IsMuted = muted; w.Navigate(url); return Task.CompletedTask; }); }
+    /// How loud videos are, 0 to 1; null leaves it to the page.
+    public double? Level; double levelled = -9;
     /// Opens a video without its sound, until Sound is called.
     public void OpenQuiet(string url) => Post(w => { State = null; startAt = null; w.IsMuted = quiet = true; w.Navigate(url); return Task.CompletedTask; });
-    public void Sound(double? volume) { if (volume is { } v) Call(string.Create(CultureInfo.InvariantCulture, $"volume({v:0.###})")); Post(async w => { await Task.Delay(120); quiet = false; w.IsMuted = muted; }, false); }
+    public void Sound(double? volume) { if ((volume ?? Level) is { } v) { Level = v; Call(string.Create(CultureInfo.InvariantCulture, $"volume({v:0.###})")); } Post(async w => { await Task.Delay(120); quiet = false; w.IsMuted = muted; }, false); }
     bool quiet; public bool Quiet => quiet;
     /// Opens a video that starts as loud as asked, 0 to 1. Until that is set nothing is heard; if the page never says it plays, for 8 seconds at most.
     public void Open(string url, double volume) => Post(w =>
     {
-        State = null; quiet = false; startAt = volume; w.IsMuted = true; w.Navigate(url); _ = Task.Delay(8000).ContinueWith(_ => Post(x => { if (startAt is not null) { startAt = null; x.IsMuted = muted || quiet; } return Task.CompletedTask; }, false)); return Task.CompletedTask;
+        Level = volume; State = null; quiet = false; startAt = volume; w.IsMuted = true; w.Navigate(url); _ = Task.Delay(8000).ContinueWith(_ => Post(x => { if (startAt is not null) { startAt = null; x.IsMuted = muted || quiet; } return Task.CompletedTask; }, false)); return Task.CompletedTask;
     });
     double? startAt; string noted = "";
     /// Stops the page while nobody looks at it, so a camera does not keep streaming.

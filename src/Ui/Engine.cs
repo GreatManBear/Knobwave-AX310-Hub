@@ -50,6 +50,7 @@ sealed class Engine : IDisposable
         deck.NextLight = held => show.Next(Now, held); deck.Event += e => Post(() => Handle(e));
         audio.Changed += Wake; data.Changed += Wake; web.Changed += Wake; sites.Changed += Wake; google.Changed += Wake; chrome.Changed += Wake; Pc.Changed += Wake; home.Changed += Wake; Config.Changed += Redraw; Config.Changed += () => Post(Lights); windows.Changed += () => Post(Lights);
         Microsoft.Win32.SystemEvents.SessionSwitch += OnSession;
+        web.Level = Config.Current.VideoVolume; chrome.Changed += () => { if (chrome.Now?.Volume is { } v && v != heard) { heard = v; Post(() => Loudness(v, "chrome", true)); } };
         chrome.PlayRequested += (v, share) => { if (share) _ = Share(v); else Post(() => PlayOnDeck(v.Url, v.Time)); };
         sender = new Thread(Send) { IsBackground = true, Name = "sender" }; sender.Start();
         thread = new Thread(Run) { IsBackground = true, Name = "ui" }; thread.Start();
@@ -272,11 +273,12 @@ sealed class Engine : IDisposable
     }
     static string Pressed(int button) { var g = Config.Current; return button switch { 0 => g.PressMixerButton, 1 => g.PressVideoButton, 2 => g.PressHubButton, _ => g.PressPlayButton }; }
     public void PlayOnDeck(string url, double time, double? volume = null) { Go(1); if (Played is { } p) p(url, time, volume); else video.Play(url, time, volume); }
+    double heard = -1;
     /// As loud here as it was there: the video's own volume, times the browser's in the mixer, against that of the deck's player.
-    double? Loudness(double? video, string program)
+    double? Loudness(double? video, string program, bool quietly = false)
     {
         if (video is not { } v) return null; Channel? Of(string key) => Audio.State.Apps.FirstOrDefault(a => a.Key == key); double there = Of(program) is { } b ? b.Muted ? 0 : b.Volume : 1, here = Of("msedgewebview2")?.Volume ?? 1;
-        double x = here > .01 ? Math.Clamp(v * there / here, 0, 1) : v; Log.Write($"video: volume {v:P0} at {there:P0} there, {x:P0} at {here:P0} here"); return x;
+        double x = here > .01 ? Math.Clamp(v * there / here, 0, 1) : v; if (Config.Current.VideoVolume is not { } old || Math.Abs(old - x) > .004) { Config.Current.VideoVolume = x; Config.Save(); } Web.Level = x; if (!quietly) Log.Write($"video: volume {v:P0} at {there:P0} there, {x:P0} at {here:P0} here"); return x;
     }
     /// Tests look here instead of opening the video.
     public Action<string, double, double?>? Played;

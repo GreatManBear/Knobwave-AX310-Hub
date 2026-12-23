@@ -22,9 +22,10 @@ html.ax-fill #masthead-container { display: none !important }
     window.chrome.webview.postMessage({
       url: location.href, title: document.title.replace(/^\(\d+\) /, '').replace(/ - YouTube$/, ''), hasVideo: !!v, filled: filled(), typing: typing(document.activeElement), typingY: typing(document.activeElement) ? document.activeElement.getBoundingClientRect().bottom * 480 / innerHeight : 0,
       time: v ? v.currentTime : 0, duration: v && isFinite(v.duration) ? v.duration : 0, paused: v ? v.paused : true, rate: v ? v.playbackRate : 1,
-      ad: !!document.querySelector('.ad-showing'), captions: document.querySelector('.ytp-subtitles-button')?.getAttribute('aria-pressed') === 'true', quality: document.getElementById('movie_player')?.getPlaybackQuality?.() ?? ''
+      ad: !!document.querySelector('.ad-showing'), captions: document.querySelector('.ytp-subtitles-button')?.getAttribute('aria-pressed') === 'true', quality: document.getElementById('movie_player')?.getPlaybackQuality?.() ?? '', volume: loud(v)
     });
   };
+  const loud = v => { const p = document.getElementById('movie_player'); return p?.getVolume ? p.isMuted?.() ? 0 : p.getVolume() / 100 : v ? v.muted ? 0 : v.volume : -1; };
   const fill = on => {
     document.querySelectorAll('.ax-player').forEach(e => e.classList.remove('ax-player')); root().classList.remove('ax-fill');
     const v = on && video();

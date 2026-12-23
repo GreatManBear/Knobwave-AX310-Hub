@@ -9,6 +9,8 @@ public sealed class Config
     public double MaxFps { get; set; } = 30;
     /// Keep every picture on that exact beat.
     public bool SteadyPictures { get; set; } = false;
+    /// How loud videos on the deck are, 0 to 1: learned from the browser on the PC.
+    public double? VideoVolume { get; set; }
     public int JpegQuality { get; set; } = 90;
     /// Compress only what changed on the screen, with Knobwave's own JPEG writer. Off: SkiaSharp's, for all of it, every time.
     public bool FastPictures { get; set; } = true;
