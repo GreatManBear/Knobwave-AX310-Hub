@@ -1,11 +1,11 @@
 using System.Diagnostics;
-using AX310Hub.Audio; using AX310Hub.Data; using AX310Hub.Deck; using AX310Hub.Ui; using AX310Hub.Video;
+using Sixdeck.Audio; using Sixdeck.Data; using Sixdeck.Deck; using Sixdeck.Ui; using Sixdeck.Video;
 using Microsoft.Win32;
-namespace AX310Hub;
+namespace Sixdeck;
 
 static class Program
 {
-    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunName = "AX310 Hub";
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunName = "Sixdeck";
 
     [STAThread]
     static void Main(string[] args)
@@ -15,7 +15,7 @@ static class Program
         if (args.Contains("--sensortest")) { using var t = new Sensors(); t.Start(); for (int i = 0; i < 4; i++) { Thread.Sleep(1100); if (t.Now is { } s) Log.Write($"gpu {s.GpuName} load {s.GpuLoad:0} mhz {s.GpuMhz:0} temp {s.GpuTemp:0} watts {s.GpuWatts:0} share {s.GpuShare:0.0} memory {s.VramUsed:0.00}/{s.VramTotal:0.00}"); } return; }
         if (args.Contains("--sign-in-clock")) { Standby.SignInClock(); return; }
         bool sim = args.Contains("--sim"), shots = args.Contains("--shots");
-        using var one = new Mutex(true, sim || shots ? "AX310Hub.test" : "AX310Hub.single", out bool first);
+        using var one = new Mutex(true, sim || shots ? "Sixdeck.test" : "Sixdeck.single", out bool first);
         if (!first && !sim && !shots) return;
 
         if (args.Contains("--usbtest")) { UsbTest(); return; } if (args.Contains("--soundtest")) { SoundTest(); return; }
@@ -27,12 +27,12 @@ static class Program
         var engine = new Engine(deck, audio, data, web, chrome, home, sites, google); void Rest(string why) { if (Config.Current.WhenOff != "dark") deck.Rest(Standby.Picture(why)); }
         using var hotkey = new Hotkey(engine.SendToDeck, signOut => Rest(signOut ? "Signed out" : "PC is off"));
         SystemEvents.PowerModeChanged += (_, e) => { if (e.Mode == PowerModes.Suspend) Rest("PC is asleep"); else if (e.Mode == PowerModes.Resume) deck.Unrest(); };
-        using var tray = new NotifyIcon { Text = "AX310 Hub", Icon = MakeIcon(), Visible = !shots, ContextMenuStrip = Menu(deck, web, sites, ghome, home) };
+        using var tray = new NotifyIcon { Text = "Sixdeck", Icon = MakeIcon(), Visible = !shots, ContextMenuStrip = Menu(deck, web, sites, ghome, home) };
         Log.Write("started" + (sim ? " (simulator)" : ""));
         if (Environment.GetEnvironmentVariable("AX310_TEST") == "pace") _ = PaceTest(engine, web, args[^1]);
-        else if (shots) _ = Shots((ShotDeck)deck, web, sites, google, args[^1]);
+        else if (shots) _ = Shots((ShotDeck)deck, web, sites, google, home, args[^1]);
         Application.Run();
-        tray.Visible = false; engine.Dispose(); Rest("AX310 Hub is closed"); deck.Dispose();
+        tray.Visible = false; engine.Dispose(); Rest("Sixdeck is closed"); deck.Dispose();
         Log.Write("stopped");
     }
 
@@ -79,7 +79,7 @@ static class Program
         m.Items.AddRange([status, take, new ToolStripSeparator(),
             new ToolStripMenuItem("Show/hide web player on desktop (sign in, type)", null, (_, _) => web.ToggleOnDesktop()), new ToolStripSeparator(),
             new ToolStripMenuItem("Connect Home Assistant...", null, (_, _) => new ConnectForm(home).Show()),
-            new ToolStripMenuItem("Install the Chrome button", null, (_, _) => { Process.Start("explorer.exe", $"/select,\"{Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "chrome-extension", "manifest.json"))}\""); MessageBox.Show("1. In Chrome, open chrome://extensions\n2. Turn on Developer mode (top right)\n3. Click Load unpacked and pick the chrome-extension folder that just opened\n\nA deck button then appears in the YouTube player.", "Play on AX310"); }),
+            new ToolStripMenuItem("Install the Chrome button", null, (_, _) => { Process.Start("explorer.exe", $"/select,\"{Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, Directory.Exists(Path.Combine(AppContext.BaseDirectory, "chrome-extension")) ? "." : "..", "chrome-extension", "manifest.json"))}\""); MessageBox.Show("1. In Chrome, open chrome://extensions\n2. Turn on Developer mode (top right)\n3. Click Load unpacked and pick the chrome-extension folder that just opened\n\nA deck button then appears in the YouTube player.", "Play on AX310"); }),
             new ToolStripMenuItem("Edit settings", null, Edit("config.json")), auto, new ToolStripSeparator(), new ToolStripMenuItem("Exit", null, (_, _) => Application.Exit())]);
         var sign = new ToolStripMenuItem("Sign in to websites"); m.Items.Insert(4, sign);
         m.Opening += (_, _) => { sign.DropDownItems.Clear(); sign.DropDownItems.Add("Google Home", null, (_, _) => ghome.ShowOnDesktop("https://home.google.com/login")); foreach (var s in Config.Current.SecuritySites) sign.DropDownItems.Add(s.Name, null, (_, _) => sites.ShowOnDesktop(s.Url)); status.Text = "Deck: " + deck.Status; take.Visible = UsbDeck.VendorAppRunning; auto.Checked = Autostart; };
@@ -111,7 +111,7 @@ static class Program
     }
 
     /// Walks the pages headlessly and saves what the deck would show.
-    static async Task Shots(ShotDeck d, WebPlayer web, WebPlayer sites, GoogleHome google, string dir)
+    static async Task Shots(ShotDeck d, WebPlayer web, WebPlayer sites, GoogleHome google, HomeAssistant home, string dir)
     {
         Directory.CreateDirectory(dir);
         void Save(string n) { if (d.Last is { } j) File.WriteAllBytes(Path.Combine(dir, n + ".jpg"), j); }
@@ -139,7 +139,7 @@ static class Program
                 string times = ""; int at = 0;
                 foreach (int b in new[] { 2, 2, 2, 2, 1, 0, 2, 2, 2, 2, 1, 0 })
                 {   // press to picture, for every tab, cold and then warm
-                    int f = d.Frames; var t = Stopwatch.StartNew(); d.Raise(new ButtonPressed(b)); at = b == 2 ? at < 2 ? 2 : at + 1 : b; while (t.ElapsedMilliseconds < 2000) { if (d.Frames != f) { f = d.Frames; using var i = SkiaSharp.SKBitmap.Decode(d.Last); var q = i.GetPixel(92 * at + 46, 50); if (q.Red > 150) break; } await Task.Delay(1); } times += t.ElapsedMilliseconds + " "; d.Raise(new ButtonReleased(b)); await Task.Delay(120);
+                    int f = d.Frames; var t = Stopwatch.StartNew(); d.Raise(new ButtonPressed(b)); at = b == 2 ? at < 2 ? 2 : at + 1 : b; while (t.ElapsedMilliseconds < 2000) { if (d.Frames != f) { f = d.Frames; using var i = SkiaSharp.SKBitmap.Decode(d.Last); var q = i.GetPixel(Engine.TabMids[at], 50); if (q.Red > 150) break; } await Task.Delay(1); } times += t.ElapsedMilliseconds + " "; d.Raise(new ButtonReleased(b)); await Task.Delay(120);
                 }
                 File.WriteAllText(Path.Combine(dir, "times.txt"), times);
                 web.Mute(); Config.Current.VideoHomePage = "data:text/html,<body style='background:rgb(0,128,128)'>";
@@ -150,24 +150,60 @@ static class Program
             if (Environment.GetEnvironmentVariable("AX310_TEST") == "google")
             {   // The real, signed-in Google Home, with every press reported instead of made.
                 async Task Press(int b) { d.Raise(new ButtonPressed(b)); await Task.Delay(40); d.Raise(new ButtonReleased(b)); await Task.Delay(200); }
-                await Press(2); await Press(2); for (int i = 0; i < 80 && !google.Entities.Any(x => x.Domain == "climate" && x.Target > 0); i++) await Task.Delay(250); await Task.Delay(1500); Save("1-home");
-                foreach (var x in google.Entities) Log.Write($"  {x.Id} = {x.State} level {x.Level} target {x.Target} now {x.Current} {x.Unit}");
-                if (google.Entities.FirstOrDefault(x => x.Domain == "light" && x.Level > 0) is { } lamp) { google.Tap(lamp); google.SetLevel(lamp, .5); }
-                if (google.Entities.FirstOrDefault(x => x.Domain == "climate") is { } heat) google.SetTarget(heat, heat.Target!.Value + .5);
-                await Press(2); for (int i = 0; i < 60 && !google.CameraLive; i++) await Task.Delay(250); await Task.Delay(1500); int a = d.Frames; await Task.Delay(2000); Log.Write($"camera frames to deck: {(d.Frames - a) / 2.0}/s"); Save("2-security");
-                await Tap(650, 110); await Task.Delay(300); Save("3-confirm"); await Tap(650, 110); await Task.Delay(500); await Tap(250, 250); await Task.Delay(500); Save("4-big"); await Tap(250, 250); await Task.Delay(100); await Tap(220, 436); await Task.Delay(400); var began = System.Diagnostics.Stopwatch.StartNew(); for (int i = 0; i < 60 && !google.CameraLive; i++) await Task.Delay(250); Log.Write($"second camera live={google.CameraLive} after {began.ElapsedMilliseconds} ms"); await Task.Delay(1500); a = d.Frames; await Task.Delay(3000); Log.Write($"second camera frames to deck: {(d.Frames - a) / 3.0:0.0}/s"); Save("4b-second"); foreach (var x in google.Entities.Where(x => x.Name == "Floodlight")) Log.Write($"  {x.Id} = {x.State}"); await Tap(650, 275); await Task.Delay(500); await Tap(80, 436); await Task.Delay(1500); Save("4c-back"); await Tap(610, 440); await Task.Delay(1500); Save("5-raw"); return;
+                await Press(2); await Press(2); for (int i = 0; i < 80 && google.Entities.Count < 3; i++) await Task.Delay(250); await Task.Delay(1500); Save("1-home");
+                foreach (var x in google.Entities) Log.Write($"  {x.Id} = {x.State} | {x.DeviceClass} level {x.Level:0.##} target {x.Target} now {x.Current} {x.Unit}");
+                google.Describe(); await Task.Delay(300); foreach (var kind in new[] { "light", "switch", "media_player", "lock", "cover" }) if (google.Entities.FirstOrDefault(x => x.Domain == kind) is { } one) { google.Send(one, !one.On); if (one.Level is not null) google.SetLevel(one, .5); await Task.Delay(150); }
+                if (google.Entities.FirstOrDefault(x => x is { Domain: "climate", Target: not null }) is { } heat) google.SetTarget(heat, heat.Target!.Value + 1);
+                await Press(2); foreach (var cam in google.Entities.Where(x => x.Domain == "live" || x.DeviceClass == "stream").ToList())
+                {
+                    var began = System.Diagnostics.Stopwatch.StartNew(); if (cam.Id != google.Entities.First(x => x.Domain == "live" || x.DeviceClass == "stream").Id) { await Hold(400, 200); await Swipe(400, 200, 200, 200); Lift(200, 200); }
+                    await Task.Delay(400); for (int i = 0; i < 60 && !google.CameraLive; i++) await Task.Delay(250); long ms = began.ElapsedMilliseconds; await Task.Delay(1500); int a = d.Frames; await Task.Delay(2000); Log.Write($"camera {google.Entities.ToList().FindIndex(x => x.Id == cam.Id)}: live={google.CameraLive} after {ms} ms, {(d.Frames - a) / 2.0}/s, sound={google.Call.Sound} talk={google.Call.Talk}"); Save("2-camera-" + google.Entities.ToList().FindIndex(x => x.Id == cam.Id));
+                }
+                return;
             }
             if (Environment.GetEnvironmentVariable("AX310_TEST") == "pin")
-            {   // A stand-in for Google Home (AX310_HOME): the first PIN is wrong, then cancel, right, and too many tries.
+            {   // A made-up home behind Google's message format (AX310_HOME). Nothing may claim to be open before it is.
                 async Task Press(int b) { d.Raise(new ButtonPressed(b)); await Task.Delay(40); d.Raise(new ButtonReleased(b)); await Task.Delay(200); }
-                async Task Pin(string digits) { foreach (char k in digits + "k") { int i = k == 'k' ? 11 : k == '0' ? 10 : k - '1'; await Tap(458 + i % 3 * 132, 66 + i / 3 * 116); await Task.Delay(40); } }
-                string State() => string.Join(", ", google.Entities.Select(x => x.Name + " " + x.State)); void Say(string t) => Log.Write($"PINTEST {t}: {State()}");
-                await Press(2); await Press(2); for (int i = 0; i < 60 && google.Entities.Count < 2; i++) await Task.Delay(200); Say("ready");
-                await Tap(120, 160); await Task.Delay(300); Save("1-first-tap"); await Tap(120, 160); await Task.Delay(1200); Save("2-pad"); await Pin("1111"); await Task.Delay(100); Save("3-checking"); await Task.Delay(1500); Save("4-wrong");
-                await Tap(190, 426); await Task.Delay(700); Save("5-cancelled"); Say("cancelled");
-                await Tap(120, 160); await Task.Delay(700); Say("known lock, one tap, nothing pressed yet"); await Tap(458, 66); await Tap(590, 66); await Task.Delay(100); Save("6-typing"); await Tap(458, 414); await Tap(458, 414); await Pin("2468"); await Task.Delay(1700); Save("7-open"); Say("right PIN"); await Task.Delay(1800); Save("8-back"); await Task.Delay(2500);
-                await Press(2); await Task.Delay(500); Save("9-security"); await Tap(650, 110); await Task.Delay(300); foreach (var _ in new int[3]) { await Pin("99"); await Task.Delay(1700); } Save("a-too-many"); Say("three wrong"); await Tap(190, 426); await Task.Delay(400);
-                await Tap(650, 190); await Task.Delay(300); await Tap(650, 190); await Task.Delay(1300); Say("garage, yes only"); Save("b-garage"); await Tap(735, 440); await Task.Delay(2500); await Tap(320, 440); await Task.Delay(900); Say($"tap beside the field, typing={sites.State?.Typing}"); await Tap(320, 352); await Task.Delay(900); Say($"tap on the field, typing={sites.State?.Typing}"); await Tap(458, 260); await Task.Delay(700); Save("c-keyboard"); return;
+                async Task Pin(string digits) { foreach (char k in digits + "k") { int i = k == 'k' ? 11 : k == '0' ? 10 : k - '1'; await Tap(458 + i % 3 * 132, 66 + i / 3 * 116); await Task.Delay(30); } }
+                string State(string id) => google.Entities.FirstOrDefault(x => x.Id == id)?.State ?? "missing"; void Check(string what, bool ok) => Log.Write($"PINTEST {(ok ? "PASS" : "FAIL")} {what}");
+                async Task<bool> Until(Func<bool> f, int ms) { for (int i = 0; i < ms / 50; i++) { if (f()) return true; await Task.Delay(50); } return f(); }
+                Task Row(int i) => Tap(650, 100 + i * 86); const string front = "lock.Hall/Front Door", side = "lock.Hall/Side Door", back = "lock.Garden/Back Door", garage = "cover.Garage/Garage Door";
+                await Press(2); await Press(2); await Until(() => google.Entities.Count > 10, 9000); await Task.Delay(300); Save("1-home"); foreach (var x in google.Entities) Log.Write($"  {x.Id} = {x.Words} | {x.DeviceClass} {x.Level:0.##} {x.Target} {x.Unit}");
+                Check("offline things are left out", State("switch.Kitchen/Old plug") == "missing"); Check("group from its lamps", google.Entities.Any(x => x.Id == "light.Kitchen/Kitchen lights" && x.On && x.Level is > .55 and < .65)); Check("volume uses the TV's own scale", google.Entities.Any(x => x.Name == "TV" && x.Level is > .23 and < .25));
+                await Press(2); await Task.Delay(400); Save("2-security");
+                if (Environment.GetEnvironmentVariable("AX310_PART") == "stuck")
+                {
+                    await Row(0); await Task.Delay(150); await Row(0); await Task.Delay(3000); Save("b-stuck"); Check("a lock that never moves is not called open", State(back) == "unlocking"); await Until(() => State(back) == "locked", 66000); await Task.Delay(300); Save("c-stuck-end"); Check("and goes back to locked", State(back) == "locked"); return;
+                }
+                if (Environment.GetEnvironmentVariable("AX310_PART") == "talk")
+                {   // a made-up doorbell in the page, with a real call to it and a made-up microphone
+                    await Until(() => google.CameraLive, 9000); await Task.Delay(700); Save("d-cam"); await Tap(280, 200); await Until(() => google.Call.Talk, 5000); await Task.Delay(500); Save("e-big"); Check("sound and talk are offered", google.Call is { Sound: true, Talk: true });
+                    await Tap(152, 436); await Until(() => google.Call.Hearing, 2000); await Task.Delay(200); Save("f-hearing"); Check("listening", google.Call.Hearing);
+                    await Hold(400, 436); await Until(() => google.Call.Talking, 3000); await Task.Delay(1500); Save("g-talking"); Check("talking while held", google.Call.Talking); Lift(400, 436); await Until(() => !google.Call.Talking, 2000); Check("quiet when let go", !google.Call.Talking); await Task.Delay(400);
+                    await Tap(650, 436); await Task.Delay(300); Save("h-replies"); await Tap(400, 220); await Until(() => google.Call.Talking, 4000); Check("a reply is spoken", google.Call.Talking); await Task.Delay(300); Save("i-saying"); await Until(() => !google.Call.Talking, 9000); Check("and ends by itself", !google.Call.Talking);
+                    await Tap(766, 30); await Task.Delay(300); Save("j-closed"); Check("closing stops the sound", !google.Call.Hearing);
+                    await Press(0); await Press(2); await Press(2); await Task.Delay(400); await Hold(500, 190); await Task.Delay(800); Lift(500, 190); await Task.Delay(300); Save("k-options"); await Tap(700, 160); await Task.Delay(500); await Tap(120, 260); await Task.Delay(400); await Tap(270, 360); await Task.Delay(600); Save("l-options-set"); await Tap(764, 30); await Hold(400, 330); await Task.Delay(800); Lift(400, 330); await Task.Delay(200); await Tap(400, 160); await Until(() => google.Entities.Any(x => x is { Domain: "climate", State: "cool" }), 3000); await Task.Delay(2500); Save("m-heating"); Check("thermostat mode", google.Entities.Any(x => x is { Domain: "climate", State: "cool" })); return;
+                }
+                await Row(1); await Task.Delay(200); Save("3-confirm"); await Row(1); await Task.Delay(700); Save("4-pad");
+                bool lied = false; google.Changed += () => { if (State(front) == "unlocked") lied = true; };
+                await Pin("1111"); await Task.Delay(60); Save("5-checking"); await Task.Delay(500); Save("6-wrong"); await Task.Delay(1800); Check("a made-up PIN does not unlock", !lied && State(front) == "locked");
+                await Pin("2468"); await Task.Delay(600); Save("7-waiting"); Check("accepted, but not called unlocked yet", !lied && State(front) == "unlocking"); await Until(() => State(front) == "unlocked", 6000); await Task.Delay(300); Save("8-open"); Check("right PIN unlocks", State(front) == "unlocked"); await Task.Delay(1500); Save("8b-announced"); await Task.Delay(500);
+                await Row(1); await Task.Delay(100); await Row(1); await Task.Delay(700); await Pin("2468"); await Until(() => State(front) == "locked", 6000); Check("locks again", State(front) == "locked"); await Task.Delay(2300);
+                await Row(1); await Task.Delay(300); foreach (var _ in new int[4]) { await Pin("99"); await Task.Delay(450); } Save("9-too-many"); Check("four wrong PINs stay locked", State(front) == "locked"); await Tap(190, 426); await Task.Delay(200);
+                await Row(2); await Task.Delay(150); await Row(2); await Until(() => State(side) == "unlocked", 6000); Check("yes-only lock", State(side) == "unlocked"); await Row(3); await Task.Delay(150); await Row(3); await Task.Delay(500); Save("a-garage"); Check("garage says opening", State(garage) == "opening");
+                await Press(0); await Until(() => State(garage) == "open", 9000); await Task.Delay(300); Save("a-garage-told"); Check("garage is followed after leaving the page", State(garage) == "open");
+                return;
+            }
+            if (Environment.GetEnvironmentVariable("AX310_TEST") == "ha")
+            {   // A stand-in for Home Assistant (AX310_HA).
+                async Task Press(int b) { d.Raise(new ButtonPressed(b)); await Task.Delay(40); d.Raise(new ButtonReleased(b)); await Task.Delay(200); }
+                async Task Pin(string digits) { foreach (char k in digits + "k") { int i = k == 'k' ? 11 : k == '0' ? 10 : k - '1'; await Tap(458 + i % 3 * 132, 66 + i / 3 * 116); await Task.Delay(30); } }
+                string State(string id) => home.Entities.FirstOrDefault(x => x.Id == id)?.State ?? "missing"; void Check(string what, bool ok) => Log.Write($"HATEST {(ok ? "PASS" : "FAIL")} {what}"); Task Row(int i) => Tap(650, 100 + i * 86);
+                async Task Until(Func<bool> f, int ms) { for (int i = 0; i < ms / 50 && !f(); i++) await Task.Delay(50); }
+                await Press(2); await Press(2); await Until(() => home.Connected, 6000); await Task.Delay(500); Save("1-home"); await Press(2); await Task.Delay(1800); Save("2-security"); // leak first, then the locks by name, then the alarm
+                Check("unrelated sensors are left out", State("binary_sensor.update") == "missing"); using (var i = SkiaSharp.SKBitmap.Decode(d.Last)) { var q = i.GetPixel(280, 200); Check($"camera picture {q}", Math.Abs(q.Red - Draw.Panel.Red) + Math.Abs(q.Green - Draw.Panel.Green) + Math.Abs(q.Blue - Draw.Panel.Blue) > 24); }
+                await Row(1); await Task.Delay(300); Save("3-pad"); await Pin("1111"); await Task.Delay(600); Save("4-wrong"); Check("wrong code stays locked", State("lock.back") == "locked"); await Pin("2468"); await Until(() => State("lock.back") == "unlocked", 3000); await Task.Delay(300); Save("5-open"); Check("right code unlocks", State("lock.back") == "unlocked"); await Task.Delay(2000);
+                await Row(2); await Task.Delay(150); await Row(2); await Until(() => State("lock.front") == "unlocked", 3000); Check("lock without a code", State("lock.front") == "unlocked"); return;
             }
             if (Environment.GetEnvironmentVariable("AX310_TEST") == "link") { web.Mute(); for (int i = 0; i < 25; i++) { await Task.Delay(1000); if (web.State is not null) break; } await Task.Delay(6000); Save("link"); File.WriteAllText(Path.Combine(dir, "link.txt"), $"{web.State}"); return; }
             await Task.Delay(1200); Save("1-mixer"); await Swipe(700, 250, 480, 250); Save("2-mid-swipe"); Lift(480, 250); await Task.Delay(700); Save("3-after-swipe");
@@ -175,7 +211,7 @@ static class Program
             await Next(); await Task.Delay(3500); Save("5-hub"); await Tap(400, 125); await Task.Delay(1500); await Tap(560, 440); await Task.Delay(1500); Save("6-year");
             await Next(); await Next(); await Task.Delay(1500); Save("7-home"); await Tap(120, 160); await Task.Delay(700); Save("8-home-tapped"); await Tap(400, 360); await Task.Delay(300); Save("9-home-confirm");
             await Tap(400, 360); await Tap(480, 292); await Swipe(400, 160, 460, 160); Lift(460, 160); await Task.Delay(300); // unlock, warmer, brighter: checked in the stand-in's call log
-            var w = Stopwatch.StartNew(); await Next(); bool there = false; while (!there && w.ElapsedMilliseconds < 3000) { await Task.Delay(5); using var i = SkiaSharp.SKBitmap.Decode(d.Last); there = i.GetPixel(92 * 4 + 46, 50).Red > 150; }
+            var w = Stopwatch.StartNew(); await Next(); bool there = false; while (!there && w.ElapsedMilliseconds < 3000) { await Task.Delay(5); using var i = SkiaSharp.SKBitmap.Decode(d.Last); there = i.GetPixel(Engine.TabMids[4], 50).Red > 150; }
             File.WriteAllText(Path.Combine(dir, "security.txt"), $"Home to Security: {w.ElapsedMilliseconds} ms, shown={there}"); Save("9z-security"); await Tap(200, 140); await Task.Delay(8000); Save("9z2-google"); await Tap(765, 30); await Tap(735, 440); await Task.Delay(5000); Save("9z3-site"); await Tap(706, 30); await Task.Delay(300); Save("9z4-bar"); await Tap(765, 30); await Next(); await Task.Delay(2600); Save("b-pc"); await Tap(700, 30); await Task.Delay(1500); Save("c-clock"); await Tap(70, 430); await Task.Delay(300); await Tap(520, 430); await Task.Delay(300); Save("d-lights");
         }
         finally { Application.Exit(); }
