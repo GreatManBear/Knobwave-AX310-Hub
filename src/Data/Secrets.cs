@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
-namespace Sixdeck.Data;
+namespace Knobwave.Data;
 
 /// API keys, encrypted by Windows for this user account (DPAPI).
 public static class Secrets

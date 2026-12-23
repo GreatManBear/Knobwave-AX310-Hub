@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 using Vortice.DXGI;
-namespace Sixdeck.Data;
+namespace Knobwave.Data;
 
 /// Readings for graphics cards of any make (AMD, Intel, NVIDIA) from Windows itself, the way Task Manager gets them.
 /// Used when NVIDIA's own library is not there. Drivers that do not report a value leave it at zero.

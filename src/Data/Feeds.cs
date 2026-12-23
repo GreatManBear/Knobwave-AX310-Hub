@@ -1,14 +1,8 @@
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
-using System.Xml.Linq;
-namespace Sixdeck.Data;
+namespace Knobwave.Data;
 
-public sealed record Quote(string Symbol, string Name, string Currency, double Price, double PreviousClose, float[] Trend)
-{
-    public double ChangePercent => PreviousClose > 0 ? (Price / PreviousClose - 1) * 100 : 0;
-}
-public sealed record Headline(string Title, string Link, DateTimeOffset? Published);
 /// Everything the hub page shows. Feeds only run while it is on screen, and refresh at once
 /// if they went stale meanwhile. A failed refresh keeps the last good value.
 public sealed class HubData : IDisposable
@@ -19,6 +13,7 @@ public sealed class HubData : IDisposable
 
     public static readonly HttpClient Http = new(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All }) { Timeout = TimeSpan.FromSeconds(20) };
     static HttpClient http => Http;
+    public IEnumerable<Quote> Quotes => Watch;
     readonly CancellationTokenSource cts = new(); volatile TaskCompletionSource wanted = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// Before sign-in there are no keys to read and nothing private to show, so only quotes and weather run.
@@ -26,7 +21,7 @@ public sealed class HubData : IDisposable
     {
         http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
         if (!signedIn) { _ = Loop("quotes", RefreshQuotes, () => TimeSpan.FromMinutes(5), true); _ = Loop("weather", RefreshWeather, () => TimeSpan.FromMinutes(30), false); return; }
-        _ = Loop("quotes", RefreshQuotes, () => TimeSpan.FromSeconds(Config.Current.QuoteRefreshSeconds), true);
+        _ = Loop("quotes", RefreshQuotes, () => TimeSpan.FromSeconds(Quotes.Any() && Quotes.All(q => q.Phase(DateTimeOffset.Now) == Trading.Closed) ? 300 : Config.Current.QuoteRefreshSeconds), true);
         _ = Loop("news", RefreshNews, () => TimeSpan.FromMinutes(Config.Current.NewsRefreshMinutes), true);
         _ = Loop("weather", RefreshWeather, () => TimeSpan.FromMinutes(30), false);
     }
@@ -74,32 +69,6 @@ public sealed class HubData : IDisposable
         Temperature = d.RootElement.GetProperty("current").GetProperty("temperature_2m").GetDouble();
     }
 
-    public static async Task<Quote> Yahoo(string symbol, string name, string range = "1d", string step = "15m")
-    {
-        using var d = JsonDocument.Parse(await http.GetStringAsync($"https://query1.finance.yahoo.com/v8/finance/chart/{Uri.EscapeDataString(symbol)}?range={range}&interval={step}"));
-        var r = d.RootElement.GetProperty("chart").GetProperty("result")[0]; var m = r.GetProperty("meta");
-        double price = m.GetProperty("regularMarketPrice").GetDouble();
-        double prev = m.TryGetProperty("chartPreviousClose", out var p) || m.TryGetProperty("previousClose", out p) ? p.GetDouble() : price; // start of the range
-        var trend = new List<float>();
-        if (r.GetProperty("indicators").GetProperty("quote")[0].TryGetProperty("close", out var c))
-            foreach (var x in c.EnumerateArray()) if (x.ValueKind == JsonValueKind.Number) trend.Add((float)x.GetDouble());
-        return new Quote(symbol, name, m.TryGetProperty("currency", out var cur) ? cur.GetString() ?? "" : "", price, prev, [.. trend]);
-    }
-
-    async Task RefreshNews()
-    {
-        var feeds = new List<List<Headline>>();
-        foreach (var f in Config.Current.NewsFeeds)
-            try
-            {
-                var doc = XDocument.Parse(await http.GetStringAsync(f)); XNamespace atom = "http://www.w3.org/2005/Atom";
-                feeds.Add(doc.Descendants("item").Select(i => new Headline(WebUtility.HtmlDecode((string?)i.Element("title") ?? "").Trim(), ((string?)i.Element("link") ?? "").Trim(), Date((string?)i.Element("pubDate"))))
-                    .Concat(doc.Descendants(atom + "entry").Select(i => new Headline(WebUtility.HtmlDecode((string?)i.Element(atom + "title") ?? "").Trim(), (string?)i.Element(atom + "link")?.Attribute("href") ?? "", Date((string?)i.Element(atom + "updated")))))
-                    .Where(h => h.Title != "").Take(15).ToList());
-            }
-            catch (Exception e) { Log.Write($"feed {f}: {e.Message}"); }
-        if (feeds.Count == 0) throw new Exception("no feed could be read");
-        News = Enumerable.Range(0, 15).SelectMany(i => feeds.Where(f => i < f.Count).Select(f => f[i])).ToList(); // interleave feeds
-    }
-    static DateTimeOffset? Date(string? s) => DateTimeOffset.TryParse(s?.Replace("EST", "-0500").Replace("EDT", "-0400"), CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : null;
+    static Task<Quote> Yahoo(string symbol, string name) => Quote.Yahoo(http, symbol, name);
+    async Task RefreshNews() => News = await Data.News.Read(http, Config.Current);
 }

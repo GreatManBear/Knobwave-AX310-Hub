@@ -1,5 +1,5 @@
 using System.Globalization;
-namespace Sixdeck.Data;
+namespace Knobwave.Data;
 
 /// One thing in the home, from Google Home (its id has a slash) or Home Assistant.
 public sealed record Entity(string Id, string Name, string State, string? Area, double? Level, double? Target, double? Current, string Unit, string DeviceClass)
