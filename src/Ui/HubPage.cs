@@ -34,9 +34,9 @@ sealed class HubPage(Engine e) : Page(e)
     }
     void PaintWeather(SKCanvas c)
     {
-        string city = Config.Current.City.Trim(); c.Box(Weather, Draw.Panel); c.Label(DateTime.Now.ToString("dddd"), 28, 98, 22, Draw.Text, true, max: 226); c.Label(DateTime.Now.ToString("MMMM d"), 28, 126, 18, Draw.Dim, max: 226);
-        if (city == "") c.Wrapped("For the weather, set your city in config.json from the tray icon.", 28, 250, 17, Draw.Dim, 226, 4, 23);
-        else { c.Label(E.Data.Temperature is double t ? Local.Degrees(t) : "…", 28, 300, 64, Draw.Text, true, max: 226); c.Label(city, 28, 340, 18, Draw.Dim, max: 226); }
+        string city = Config.Current.City.Trim(), note = E.Data.WeatherNote; c.Box(Weather, Draw.Panel); c.Label(DateTime.Now.ToString("dddd"), 28, 98, 22, Draw.Text, true, max: 226); c.Label(DateTime.Now.ToString("MMMM d"), 28, 126, 18, Draw.Dim, max: 226);
+        if (note != "") c.Wrapped(note, 28, 250, 17, Draw.Dim, 226, 5, 23);
+        else { c.Label(E.Data.Temperature is double t ? Local.Degrees(t) : "…", 28, 300, 64, Draw.Text, true, max: 226); c.Label(city == "" ? "Near you" : city, 28, 340, 18, Draw.Dim, max: 226); }
     }
 
     // The list fits the panel, however wide it is.

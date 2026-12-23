@@ -13,7 +13,8 @@ deck for your Windows PC. No account, no Creator Central, no driver.
 - **PC:** load, temperatures, power plans.
 - **Apps:** programs, shortcuts, sounds, timers and more, on tiles you choose. The four buttons can do the same.
 - **Lights:** a rainbow snake that crawls from knob to knob, or waves and other effects. Turn a knob and its ring shows the volume.
-- **Rests when you do:** dims after 5 minutes unused and goes dark with your PC's screens. Follows Good night in
+- **Rests when you do:** after 5 minutes unused it dims to a screen saver with time, weather, markets and headlines, never over a
+  video. It goes dark with your PC's screens. Follows Good night in
   [LumaGuard Desktop](https://github.com/GreatManBear/lumaguard-desktop).
 
 ## Install
@@ -56,6 +57,8 @@ No deck at hand? Try `app\Knobwave.exe --sim`.
   browser. A change by Google can break it.
 - A lock shows as unlocked only when the lock itself reports it. PINs are never saved.
 - Nothing is collected. Knobwave only talks to the services you use.
+- Weather is for where your PC is, if Windows allows it: rounded to about 10 km and sent only to Open-Meteo. Or set `city` in
+  `config.json`; `"off"` turns it off.
 - Early days: built and tested with one deck on one PC.
 
 MIT licence. Protocol work by Christian Parpart, see [NOTICE.md](NOTICE.md). Not affiliated with AVerMedia.

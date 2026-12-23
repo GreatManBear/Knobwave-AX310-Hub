@@ -2,26 +2,31 @@ using Knobwave.Deck;
 using SkiaSharp;
 namespace Knobwave.Ui;
 
-/// Big clock with what is playing and quick timers. Opened from the header clock, and shown when the deck is left alone
-/// or the PC is locked. Then the first touch only wakes it, and a locked PC shows nothing but the time.
+/// Big clock with what is playing and quick timers, opened from the header clock. When the deck is left alone it is the screen
+/// saver instead (see Saver). Then the first touch only wakes it, and a locked PC shows nothing but the time.
 sealed class ClockPage(Engine e) : Page(e)
 {
     public override string Name => "Clock"; public override bool FullScreen => true;
-    public bool Idle, Locked; double mediaAt; Track? track; int lastSecond = -1;
+    public bool Idle, Locked; double mediaAt; Track? track; int lastSecond = -1; readonly Saver saver = new(e); bool feeding;
     static readonly int[] minutes = [5, 15, 25, 60];
     public override void Enter() { mediaAt = 0; }
+    public override void Leave() { if (feeding) E.Data.Wanted = feeding = false; }
     public override int WaitMs => E.TimerEnds > 0 ? 200 : 3000;
+    bool Saving => Idle && !Locked;
     public override bool Tick()
     {
         if (!Locked && Engine.Now - mediaAt > 2.9) { mediaAt = Engine.Now; _ = Media.Current().ContinueWith(t => { if (t.Status == TaskStatus.RanToCompletion && t.Result?.Title != track?.Title | t.Result?.Playing != track?.Playing) E.Post(() => { track = t.Result; E.Redraw(); }); }); }
+        bool feed = Saving && E.Shade != Shade.Dark; if (feed != feeding) E.Data.Wanted = feeding = feed; // prices and headlines, but not for a dark screen
+        if (Saving && saver.Tick()) return true;
         int left = (int)E.TimerLeft; if (E.TimerEnds > 0 && left != lastSecond) { lastSecond = left; return true; }
         return false;
     }
+    static readonly SKRect Offered = new(420, 292, 570, 340);
     static SKRect Timer(int i) => SKRect.Create(24 + i * 100, 404, 92, 56);
 
     public override void Paint(SKCanvas c)
     {
-        c.Clear(Draw.Bg);
+        c.Clear(Draw.Bg); if (Saving) { saver.Paint(c, track); return; }
         var now = DateTime.Now; bool media = !Locked && track is not null; float y = Locked ? 270 : 180;
         c.Label(Local.BigClock(now), 400, y, 150, Draw.Text, true, SKTextAlign.Center);
         c.Label(now.ToString("dddd, MMMM d") + (E.Data.Temperature is { } t ? "   " + Local.Degrees(t) : ""), 400, y + 48, 26, Draw.Dim, false, SKTextAlign.Center);
@@ -29,10 +34,9 @@ sealed class ClockPage(Engine e) : Page(e)
         if (media)
         {
             var k = track!; c.Box(new SKRect(24, 260, 776, 372), Draw.Panel, 16); if (k.Art is not null) { c.Save(); using var rr = new SKRoundRect(new SKRect(36, 272, 124, 360), 8); c.ClipRoundRect(rr, antialias: true); c.AppIcon(k.Art, k.Title, new SKRect(36, 272, 124, 360), Draw.Accent); c.Restore(); }
-            float x = k.Art is null ? 48 : 144; c.Label(k.Title, x, 310, 22, Draw.Text, true, max: 570 - x); c.Label(k.Artist, x, 340, 18, Draw.Dim, max: 570 - x);
+            float x = k.Art is null ? 48 : 144; float end = 570; if (E.Offer is not null) { Saver.TakeOver(c, Offered); end = Offered.Left - 12; } c.Label(k.Title, x, 310, 22, Draw.Text, true, max: end - x); c.Label(k.Artist, x, 340, 18, Draw.Dim, max: end - x);
             c.Glyph(Icons.Previous, 610, 316, 26, Draw.Text); c.DrawCircle(676, 316, 32, Draw.Fill(Draw.Accent)); c.Glyph(k.Playing ? Icons.Pause : Icons.Play, 676, 316, 26, Draw.OnAccent); c.Glyph(Icons.Skip, 742, 316, 26, Draw.Text);
         }
-        if (Idle) return;
         if (E.TimerEnds > 0) { c.Box(new SKRect(24, 404, 416, 460), Draw.Accent); c.Label($"{TimeSpan.FromSeconds(Math.Ceiling(E.TimerLeft)):h\\:mm\\:ss}   tap to cancel", 220, 440, 22, Draw.OnAccent, true, SKTextAlign.Center); }
         else for (int i = 0; i < 4; i++) { var r = Timer(i); c.Box(r, Draw.Raised); c.Label($"{minutes[i]} min", r.MidX, r.MidY + 7, 18, Draw.Text, true, SKTextAlign.Center); }
         c.Box(new SKRect(440, 404, 600, 460), Draw.Raised); c.Label("Lights", 520, 439, 18, Draw.Text, true, SKTextAlign.Center); c.Box(new SKRect(616, 404, 776, 460), Draw.Raised); c.Label("Close", 696, 439, 18, Draw.Text, true, SKTextAlign.Center);
@@ -40,8 +44,9 @@ sealed class ClockPage(Engine e) : Page(e)
     public override void Touch(TouchEvent t)
     {
         if (t.Phase != TouchPhase.Down) return; E.Redraw();
-        if (Idle || Locked) { if (!Locked) E.Back(); return; }
-        if (track is not null && t.Y is > 260 and < 372 && t.X > 575) { if (t.X < 640) Media.Previous(); else if (t.X < 712) Media.PlayPause(); else Media.Next(); mediaAt = Engine.Now - 2.4; }
+        if (Idle || Locked) { if (Saving && saver.Takes(t.X, t.Y)) E.TakeOver(); else if (!Locked) E.Back(); return; }
+        if (track is not null && E.Offer is not null && Offered.Contains(t.X, t.Y)) E.TakeOver();
+        else if (track is not null && t.Y is > 260 and < 372 && t.X > 575) { if (t.X < 640) Media.Previous(); else if (t.X < 712) Media.PlayPause(); else Media.Next(); mediaAt = Engine.Now - 2.4; }
         else if (t.Y > 396) { if (t.X > 610) E.Back(); else if (t.X > 430) E.OpenLights(); else if (E.TimerEnds > 0) E.StartTimer(0); else E.StartTimer(minutes[Math.Clamp((t.X - 24) / 100, 0, 3)] * 60); }
     }
 }

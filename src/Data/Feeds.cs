@@ -3,12 +3,15 @@ using System.Net;
 using System.Text.Json;
 namespace Knobwave.Data;
 
+/// The weather in Celsius. Code is the WMO number, Rain the chance of rain or snow today in percent.
+public sealed record Weather(double Now, int Code, bool Day, double High, double Low, int Rain);
 /// Everything the hub page shows. Feeds only run while it is on screen, and refresh at once
 /// if they went stale meanwhile. A failed refresh keeps the last good value.
 public sealed class HubData : IDisposable
 {
     public volatile IReadOnlyList<Quote> Watch = []; public volatile IReadOnlyList<Headline> News = [];
     public volatile object? Temperature;
+    public volatile Weather? Sky;
     public volatile int Version; public event Action? Changed;
 
     public static readonly HttpClient Http = new(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All }) { Timeout = TimeSpan.FromSeconds(20) };
@@ -19,7 +22,7 @@ public sealed class HubData : IDisposable
     /// Before sign-in there are no keys to read and nothing private to show, so only quotes and weather run.
     public HubData(bool signedIn = true)
     {
-        http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+        mayLocate = signedIn; http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
         if (!signedIn) { _ = Loop("quotes", RefreshQuotes, () => TimeSpan.FromMinutes(5), true); _ = Loop("weather", RefreshWeather, () => TimeSpan.FromMinutes(30), false); return; }
         _ = Loop("quotes", RefreshQuotes, () => TimeSpan.FromSeconds(Quotes.Any() && Quotes.All(q => q.Phase(DateTimeOffset.Now) == Trading.Closed) ? 300 : Config.Current.QuoteRefreshSeconds), true);
         _ = Loop("news", RefreshNews, () => TimeSpan.FromMinutes(Config.Current.NewsRefreshMinutes), true);
@@ -56,17 +59,32 @@ public sealed class HubData : IDisposable
         }))).OfType<Quote>().ToList();
     }
 
+    /// Where this PC is, as far as Windows may tell, rounded to about 10 km: enough for the weather. Null when not allowed. Tests replace it.
+    public static Func<Task<(double Lat, double Lon)?>> Here = async () =>
+    {
+        if (await Windows.Devices.Geolocation.Geolocator.RequestAccessAsync() != Windows.Devices.Geolocation.GeolocationAccessStatus.Allowed) return null;
+        var p = (await new Windows.Devices.Geolocation.Geolocator { DesiredAccuracyInMeters = 5000 }.GetGeopositionAsync(TimeSpan.FromHours(1), TimeSpan.FromSeconds(20))).Coordinate.Point.Position; return (Math.Round(p.Latitude, 1), Math.Round(p.Longitude, 1));
+    };
+    /// Why there is no weather, or empty.
+    public volatile string WeatherNote = ""; readonly bool mayLocate;
     string placeName = ""; double lat, lon;
     async Task RefreshWeather()
     {
-        string city = Config.Current.City.Trim(); if (city == "") { Temperature = null; return; }
-        if (city != placeName)
+        string city = Config.Current.City.Trim(); if (city == "")
+        {
+            (double Lat, double Lon)? here = null; if (mayLocate) try { here = await Here(); } catch (Exception e) { if (WeatherNote == "") Log.Write("location: " + e.Message); }
+            if (here is null) { Temperature = null; Sky = null; WeatherNote = "For the weather, turn on location in Windows, or set your city in config.json from the tray icon."; return; } (lat, lon) = here.Value; placeName = "";
+        }
+        else if (city.Equals("off", StringComparison.OrdinalIgnoreCase)) { Temperature = null; Sky = null; WeatherNote = "Weather is off."; return; }
+        else if (city != placeName)
         {
             using var g = JsonDocument.Parse(await http.GetStringAsync("https://geocoding-api.open-meteo.com/v1/search?count=1&name=" + Uri.EscapeDataString(city)));
             if (!g.RootElement.TryGetProperty("results", out var r)) throw new Exception($"no place called {city}"); lat = r[0].GetProperty("latitude").GetDouble(); lon = r[0].GetProperty("longitude").GetDouble(); placeName = city;
         }
-        using var d = JsonDocument.Parse(await http.GetStringAsync(string.Create(CultureInfo.InvariantCulture, $"https://api.open-meteo.com/v1/forecast?latitude={lat:0.00}&longitude={lon:0.00}&current=temperature_2m")));
-        Temperature = d.RootElement.GetProperty("current").GetProperty("temperature_2m").GetDouble();
+        using var d = JsonDocument.Parse(await http.GetStringAsync(string.Create(CultureInfo.InvariantCulture, $"https://api.open-meteo.com/v1/forecast?latitude={lat:0.00}&longitude={lon:0.00}&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1")));
+        var now = d.RootElement.GetProperty("current"); double t = now.GetProperty("temperature_2m").GetDouble(); Temperature = t; WeatherNote = ""; var today = d.RootElement.GetProperty("daily");
+        double Of(string name, double none) => today.TryGetProperty(name, out var x) && x.GetArrayLength() > 0 && x[0].ValueKind == JsonValueKind.Number ? x[0].GetDouble() : none;
+        Sky = new(t, now.GetProperty("weather_code").GetInt32(), now.GetProperty("is_day").GetInt32() == 1, Math.Max(t, Of("temperature_2m_max", t)), Math.Min(t, Of("temperature_2m_min", t)), (int)Of("precipitation_probability_max", 0));
     }
 
     static Task<Quote> Yahoo(string symbol, string name) => Quote.Yahoo(http, symbol, name);

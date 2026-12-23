@@ -59,7 +59,7 @@ static class Actions
             case "output":
                 var o = e.Audio.State.Outputs; if (o.Count < 2) { e.Toast("There is only one sound output"); return; } int at = 0; while (at < o.Count && !o[at].IsDefault) at++; var to = o[(at + 1) % o.Count]; e.Audio.SetDefault(to.Id, false); e.Toast(to.Device == "" ? to.Name : $"{to.Name}, {to.Device}", 2.5); return;
             case "playpause": e.PlayPause(); return; case "next": Media.Next(); e.Toast("Next track"); return; case "previous": Media.Previous(); e.Toast("Previous track"); return;
-            case "chrome": e.SendToDeck(); return; case "lock": Power.LockWorkStation(); return; case "screensoff": Power.ScreensOff(); return; case "clock": e.OpenClock(); return; case "lights": e.OpenLights(); return;
+            case "chrome": e.TakeOver(); return; case "lock": Power.LockWorkStation(); return; case "screensoff": Power.ScreensOff(); return; case "clock": e.OpenClock(); return; case "lights": e.OpenLights(); return;
             case "screenshot": Open(e, "ms-screenclip:"); return;
             case "stopwatch": if (watch.IsRunning) watch.Stop(); else if (watch.Elapsed > TimeSpan.Zero) watch = new(); else watch.Start(); return;
             case "timer": if (e.TimerEnds > 0 && e.TimerFrom == low) e.StartTimer(0); else if (double.TryParse(arg, System.Globalization.CultureInfo.InvariantCulture, out var min) && min > 0) e.StartTimer(min * 60, low); return;

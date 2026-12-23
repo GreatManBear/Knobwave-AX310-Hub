@@ -15,8 +15,8 @@ sealed class VideoPage(Engine e) : Page(e)
 
     public override bool FullScreen => mode is Mode.Web or Mode.Mirror;
     bool Player => mode == Mode.Web && E.Web.State is { Filled: true };
-    public override void Enter() { listAt = 0; retryAt = 0; }
-    public override void Leave() => StopCapture(); // the player keeps playing
+    public override void Enter() { listAt = 0; retryAt = 0; E.Web.Wake(); }
+    public override void Leave() { StopCapture(); if (E.Web.State is not { HasVideo: true, Paused: false }) E.Web.Sleep(unlessHeard: true); } // what plays goes on, anything else rests
     void StopCapture() { capture?.Dispose(); capture = null; seen = 0; }
 
     // New frames, player events and Chrome all wake the engine; only these need a timer.
@@ -24,6 +24,7 @@ sealed class VideoPage(Engine e) : Page(e)
 
     public void Play(string url, double time) { E.Web.Open(WebPlayer.Normalise(url, time)); StartWeb(); overlay = false; }
     public void OpenCopied() => E.Web.CopiedLink(u => E.Post(() => { if (u is null) E.Toast("Copy a link on your PC first"); else Play(u, 0); }));
+    public void ShowWindow(nint h) { StopCapture(); target = h; mode = Mode.Mirror; message = ""; retryAt = 0; Show(true); }
     void StartWeb() { if (mode == Mode.Mirror) StopCapture(); mode = Mode.Web; retryAt = 0; message = ""; typing = false; E.Redraw(); }
 
     public override bool Tick()
@@ -31,7 +32,7 @@ sealed class VideoPage(Engine e) : Page(e)
         bool changed = false;
         if (mode is Mode.Pick or Mode.Search)
         {
-            string now = E.Chrome.Now?.Title ?? ""; if (now != watching) { watching = now; changed = true; }
+            string now = E.Offer ?? ""; if (now != watching) { watching = now; changed = true; }
             if (mode == Mode.Pick && Engine.Now - listAt >= 2.4)
             {
                 listAt = Engine.Now; var w = WindowList.Get();
@@ -84,7 +85,7 @@ sealed class VideoPage(Engine e) : Page(e)
         if (watching != "")
         {
             var r = new SKRect(16, 156, 784, 212); c.Box(r, Draw.Accent); c.Glyph(Icons.Play, 44, 184, 22, Draw.Bg);
-            c.Label("Move here from Chrome:  " + watching, 72, 191, 19, Draw.Bg, true, max: 690);
+            c.Label("Take over from your PC:  " + watching, 72, 191, 19, Draw.Bg, true, max: 690);
         }
         int top = ListTop; c.Label(message != "" ? message : "Or show a window from your PC", 20, top - 16, 18, message != "" ? Draw.Accent : Draw.Dim, true);
         c.Save(); c.ClipRect(new SKRect(0, top - 4, 800, 480));
@@ -205,7 +206,7 @@ sealed class VideoPage(Engine e) : Page(e)
         if (YouTube.Contains(downX, downY)) { E.Web.OpenHome(); StartWeb(); }
         else if (SearchTile.Contains(downX, downY)) { mode = Mode.Search; keys.Reset(); }
         else if (Copied.Contains(downX, downY)) OpenCopied();
-        else if (E.Chrome.Now is { } n && downY is > 152 and < 216) { _ = Media.PauseChrome(); Play(n.Url, n.Position); }
-        else if (downY >= ListTop) for (int i = 0; i < windows.Count; i++) if (Cell(i).Contains(downX, downY)) { target = windows[i].Handle; mode = Mode.Mirror; message = ""; retryAt = 0; Show(true); break; }
+        else if (watching != "" && downY is > 152 and < 216) E.TakeOver();
+        else if (downY >= ListTop) for (int i = 0; i < windows.Count; i++) if (Cell(i).Contains(downX, downY)) { ShowWindow(windows[i].Handle); break; }
     }
 }

@@ -43,8 +43,8 @@ public sealed class Config
     public string Theme { get; set; } = "Amber";
     /// Wave, Steady, Pulse, Blink, Rainbow pulse, Rainbow blink, Music, Windows, Off or Leave as is.
     public string LightStrip { get; set; } = "Wave";
-    /// Wave, Page, Steady, Pulse, Music or Off
-    public string ButtonLights { get; set; } = "Wave";
+    /// Harmony, Wave, Page, Steady, Pulse, Music or Off
+    public string ButtonLights { get; set; } = "Harmony";
     /// Snake (crawls from knob to knob, and on through buttons and strip where those are on Wave), Wave (a rainbow turning inside each dial), Ripple, Drift, Rainbow, Steady, Pulse, Music or Off. While you turn a knob its ring shows the volume.
     public string RingLights { get; set; } = "Snake";
     /// "#RRGGBB", or empty for the theme colour.
@@ -58,10 +58,11 @@ public sealed class Config
     public bool RedWhenMuted { get; set; } = true;
     /// The Apps tab: [{ "name": "...", "do": "..." }]. See Buttons and apps on the tray menu.
     public List<Ui.Tile>? Tiles { get; set; }
-    /// Minutes untouched before the clock shows (never over a video). 0 = never.
+    /// Minutes until the screen saver (time, weather, markets, headlines) when only the deck is left alone. It also comes with the
+    /// dimming below, and never over a video. 0 = no screen saver.
     public int IdleClockMinutes { get; set; } = 15;
     /// Dims screen and lights when neither the PC nor the deck was used for a while, and switches them off with the PC's screens
-    /// or on LumaGuard's Good night. Never over a playing video.
+    /// or on LumaGuard's Good night. A video on the PC or the deck counts as use.
     public bool RestWhenAway { get; set; } = true;
     /// Minutes, 0 = never dim. And how far.
     public int DimAfterMinutes { get; set; } = 5;
@@ -80,7 +81,7 @@ public sealed class Config
     public List<string> HomeFavourites { get; set; } = [];
     /// Locks and doors that asked for a PIN. The hub adds them by itself; PINs are never stored.
     public List<string> PinDevices { get; set; } = [];
-    /// For the temperature beside the clock, e.g. "London". Empty = off.
+    /// For the weather, e.g. "London". Empty = where Windows says this PC is, to about 10 km, if you allow it. "off" = no weather.
     public string City { get; set; } = "";
     public int QuoteRefreshSeconds { get; set; } = 60;
     public int NewsRefreshMinutes { get; set; } = 5;

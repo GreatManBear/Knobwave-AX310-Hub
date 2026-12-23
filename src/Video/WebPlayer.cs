@@ -17,7 +17,8 @@ public sealed record PlayerState(string Url, string Title, bool HasVideo, bool F
 public sealed class WebPlayer : Form
 {
     static readonly Point Parked = new(-20000, -20000);
-    readonly SynchronizationContext ui; Task<CoreWebView2>? init; CoreWebView2Controller? controller; bool muted; readonly double zoom;
+    readonly SynchronizationContext ui; Task<CoreWebView2>? init; CoreWebView2Controller? controller; bool muted = Silent; readonly double zoom; /// Tests must not be heard.
+    public static bool Silent;
     public nint CaptureHandle { get; private set; }
     public volatile bool Ready; public volatile string? Error; public volatile PlayerState? State;
     public double AllowMicUntil; public event Action? Changed; public event Action<System.Text.Json.Nodes.JsonNode>? Home;
@@ -67,8 +68,14 @@ public sealed class WebPlayer : Form
 
     public void Open(string url) => Post(w => { State = null; w.Navigate(url); return Task.CompletedTask; });
     /// Stops the page while nobody looks at it, so a camera does not keep streaming.
-    public void Sleep() => Post(async w => { if (Location != Parked) return; controller!.IsVisible = false; try { await w.TrySuspendAsync(); } catch (InvalidOperationException) { } }, false);
-    public void Wake() => Post(w => { if (w.IsSuspended) w.Resume(); controller!.IsVisible = true; return Task.CompletedTask; }, false);
+    public void Sleep(bool unlessHeard = false) { asleep = true; Post(async w => { if (!asleep || Location != Parked || unlessHeard && w.IsDocumentPlayingAudio) return; controller!.IsVisible = false; w.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low; try { await w.TrySuspendAsync(); } catch (InvalidOperationException) { } }, false); }
+    public void Wake() { asleep = false; Post(w => { if (w.IsSuspended) w.Resume(); w.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; controller!.IsVisible = true; return Task.CompletedTask; }, false); }
+    volatile bool asleep;
+    /// Ends the browser behind a page that is asleep; the next Open starts it again. A browser takes hundreds of megabytes.
+    public void Shut() => ui.Post(_ =>
+    {
+        if (!asleep || Location != Parked || controller is null) return; Ready = false; State = null; init = null; controller.Close(); controller = null; Hide(); asleep = false;
+    }, null);
     public void ShowOnDesktop(string url) { Open(url); Wake(); Post(w => { if (Location == Parked) ToggleOnDesktop(); return Task.CompletedTask; }); }
     public void OpenHome() => Post(w => { if (w.Source is "about:blank" or "") w.Navigate(Config.Current.VideoHomePage); return Task.CompletedTask; });
     public void GoBack() => Post(w => { if (w.CanGoBack) w.GoBack(); return Task.CompletedTask; }, false);
@@ -104,7 +111,7 @@ public sealed class WebPlayer : Form
         if (Location != Parked) { Park(); return Task.CompletedTask; }
         FormBorderStyle = FormBorderStyle.FixedToolWindow; ClientSize = new Size(800, 480);
         var a = Screen.PrimaryScreen!.WorkingArea; Location = new Point(a.Left + (a.Width - Width) / 2, a.Top + (a.Height - Height) / 2);
-        Activate(); controller!.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
+        if (w.IsSuspended) w.Resume(); asleep = false; controller!.IsVisible = true; Activate(); controller!.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
         if (w.Source == "about:blank") w.Navigate(Config.Current.VideoHomePage);
         return Task.CompletedTask;
     });

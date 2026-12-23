@@ -14,7 +14,7 @@ public sealed record LightWish(int Page, bool Muted, bool Flash, double Time, fl
 public sealed class LightShow
 {
     public static readonly string[] StripEffects = ["Wave", "Steady", "Pulse", "Blink", "Rainbow pulse", "Rainbow blink", "Music", "Windows", "Off", "Leave as is"],
-        ButtonEffects = ["Wave", "Page", "Steady", "Pulse", "Music", "Off"], RingEffects = ["Snake", "Wave", "Ripple", "Drift", "Rainbow", "Steady", "Pulse", "Music", "Off"];
+        ButtonEffects = ["Harmony", "Wave", "Page", "Steady", "Pulse", "Music", "Off"], RingEffects = ["Snake", "Wave", "Ripple", "Drift", "Rainbow", "Steady", "Pulse", "Music", "Off"];
     /// Settings from before 1.1, and typing mistakes.
     public static string Known(string effect, string[] all) => effect.ToLowerInvariant() switch { "colour" or "color" => "Steady", "rainbow" when all == StripEffects => "Wave", _ => all.FirstOrDefault(x => x.Equals(effect, StringComparison.OrdinalIgnoreCase)) ?? all[0] };
     public static bool HasColour(string effect) => effect is "Page" or "Steady" or "Pulse" or "Blink" or "Music" or "Ripple";
@@ -48,6 +48,19 @@ public sealed class LightShow
         double at = (turns - Math.Floor(turns)) * 3, x = Math.Pow(Math.Sin((at - Math.Floor(at)) * Math.PI / 2), 2); byte up = (byte)Math.Round(255 * x), down = (byte)Math.Round(255 * (1 - x));
         return (int)at switch { 0 => new(down, up, 0), 1 => new(0, down, up), _ => new(up, 0, down) };
     }
+    /// The painter's colour wheel, tuned to LEDs: red, orange, yellow, green, blue, purple. Opposites on it go together, which they do not on the
+    /// rainbow a screen uses. Mixed colours light two LEDs, so they are held back a little to look as bright as the pure ones.
+    /// The places are chosen so that colours a quarter apart look clearly different everywhere on it.
+    static readonly SKColor[] wheel = [new(255, 0, 0), new(255, 70, 0), new(255, 150, 0), new(0, 220, 30), new(0, 50, 255), new(150, 0, 255)]; static readonly double[] placed = [0, .12, .23, .35, .6, .84, 1];
+    static SKColor Paint(double turns)
+    {
+        double at = turns - Math.Floor(turns); int i = 0; while (i < 5 && at >= placed[i + 1]) i++; double x = (at - placed[i]) / (placed[i + 1] - placed[i]); SKColor a = wheel[i], b = wheel[(i + 1) % 6]; double r = a.Red + (b.Red - a.Red) * x, g = a.Green + (b.Green - a.Green) * x, l = a.Blue + (b.Blue - a.Blue) * x, k = Math.Sqrt(280 / (r + g + l));
+        return new((byte)Math.Min(255, r * k), (byte)Math.Min(255, g * k), (byte)Math.Min(255, l * k));
+    }
+    /// Harmony: the four buttons are a square, and so are their colours: a quarter of the wheel apart, neighbours in clear contrast and opposites
+    /// across. They flow round from button to button at an even pace and never stand still.
+    const double Tick = .08;
+    static SKColor Harmony(int button, double time, int speed) => Paint(Math.Floor(time / Tick) * Tick * speed / 56 + Array.IndexOf(around, button) * .25);
     /// Lights by number: 0-59 rings, 60-63 buttons, 64-95 strip.
     static readonly int[] ringOf = [.. Enumerable.Range(0, 60).Select(n => Enumerable.Range(0, 6).First(r => Enumerable.Range(0, 10).Any(k => Protocol.RingLight(r, k) == n)))];
     static int Group(int light) => light < 60 ? ringOf[light] : light < 64 ? 6 : 7;
@@ -62,7 +75,8 @@ public sealed class LightShow
     byte[]? strip, stripHad; readonly byte[]?[] buttons = new byte[4][], buttonsHad = new byte[4][], rings = new byte[6][], ringsHad = new byte[6][], tips = new byte[6][], tipsHad = new byte[6][], fades = new byte[60][], fadesHad = new byte[60][];
     readonly bool[] dial = new bool[6]; readonly double[] again = new double[6]; float level;
     /// True while something has to be worked out all the time.
-    public bool Animated { get; private set; } public bool Listens { get; private set; }
+    public bool Animated { get; private set; } public bool Listens { get; private set; } /// Seconds until the next step.
+    public double Every { get; private set; } = .052;
 
     /// After a reconnect nothing is known about the deck.
     public void Reset() { lock (gate) { engine = null; at = -1; last = null; stripHad = null; Array.Clear(had); Array.Clear(sure); foreach (var x in new[] { buttonsHad, ringsHad, tipsHad, fadesHad }) Array.Clear(x); } }
@@ -104,7 +118,8 @@ public sealed class LightShow
             if (stripMode == "Windows") { (stripMode, stripColour, stripSpeed) = !w.Windows.On ? ("Off", stripColour, speed) : (w.Windows.Effect switch { 0 => "Steady", 1 => "Pulse", _ => "Wave" }, w.Windows.Colour ?? theme, w.Windows.Speed); }
             level = Math.Max(w.Sound, level * .72f); double beat = .06 + .94 * Math.Sqrt(Math.Clamp(level, 0, 1)), breath = .1 + .9 * (.5 - .5 * Math.Cos(w.Time * rate * 4 * Math.PI));
             bool own = w.Own is not null, red = w.Muted && g.RedWhenMuted; Listens = !own && (buttonMode == "Music" || ringMode == "Music" || stripMode == "Music"); leave = stripMode == "Leave as is" && !own && !red && !w.Flash;
-            Animated = w.Dials?.Any(d => d is not null) == true || !own && (buttonMode is "Pulse" or "Music" || ringMode is "Drift" or "Rainbow" or "Pulse" or "Music" || stripMode == "Music");
+            bool quick = w.Dials?.Any(d => d is not null) == true || !own && (buttonMode is "Pulse" or "Music" || ringMode is "Drift" or "Rainbow" or "Pulse" or "Music" || stripMode == "Music");
+            Animated = quick || !own && buttonMode == "Harmony"; Every = quick ? .052 : Tick;
 
             // Who rides along in the wave. The snake needs short steps: 0.25 s for one light at the slowest, 0.1 in the middle, 0.05 at the fastest.
             bool crawl = ringMode == "Snake"; if (crawl) { ringMode = "Wave"; speed = g.LightSpeed switch { 1 => 6, < 4 => 7, < 6 => 8, < 9 => 9, _ => 10 }; }
@@ -122,7 +137,7 @@ public sealed class LightShow
             SKColor b = Colour(g.ButtonColour, theme), r = Colour(g.RingColour, theme);
             for (int i = 0; i < 4; i++)
             {
-                var c = own ? w.Own![i] : Dim(buttonMode switch { "Page" => i == w.Page ? b : Dim(b, .125), "Pulse" => Dim(b, breath), "Music" => Dim(b, beat), "Off" => SKColors.Black, _ => b }, bright);
+                var c = own ? w.Own![i] : Dim(buttonMode switch { "Harmony" => Harmony(i, w.Time, g.LightSpeed), "Page" => i == w.Page ? b : Dim(b, .125), "Pulse" => Dim(b, breath), "Music" => Dim(b, beat), "Off" => SKColors.Black, _ => b }, bright);
                 buttons[i] = waving[6] ? null : Protocol.Light(Protocol.ButtonLight(i), c.Red, c.Green, c.Blue); if (waving[6]) buttonsHad[i] = null;
             }
             for (int i = 0; i < 6; i++)

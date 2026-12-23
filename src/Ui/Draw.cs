@@ -8,15 +8,15 @@ static class Draw
     /// The theme colour, and text that sits on it.
     public static SKColor Accent => Themes.Current.Colour; public static readonly SKColor OnAccent = new(0x16, 0x14, 0x12);
     static readonly SKTypeface regular = SKTypeface.FromFamilyName("Segoe UI"), semi = SKTypeface.FromFamilyName("Segoe UI Semibold"), icons = SKTypeface.FromFamilyName("Segoe Fluent Icons");
-    static readonly Dictionary<(int, float), SKFont> fonts = [];
-    static readonly SKPaint paint = new() { IsAntialias = true };
+    /// Pictures are drawn on more than one thread at the start (the page, and what the deck shows when the PC is off), so each has its own.
+    [ThreadStatic] static Dictionary<(int, float), SKFont>? mine; [ThreadStatic] static SKPaint? brush;
 
     static SKFont Font(int kind, float size)
     {
-        if (!fonts.TryGetValue((kind, size), out var f)) fonts[(kind, size)] = f = new SKFont(kind switch { 0 => regular, 1 => semi, _ => icons }, size) { Edging = SKFontEdging.Antialias, Subpixel = true };
+        var fonts = mine ??= []; if (!fonts.TryGetValue((kind, size), out var f)) fonts[(kind, size)] = f = new SKFont(kind switch { 0 => regular, 1 => semi, _ => icons }, size) { Edging = SKFontEdging.Antialias, Subpixel = true };
         return f;
     }
-    public static SKPaint Fill(SKColor c) { paint.Color = c; paint.Style = SKPaintStyle.Fill; paint.Shader = null; return paint; }
+    public static SKPaint Fill(SKColor c) { var paint = brush ??= new() { IsAntialias = true }; paint.Color = c; paint.Style = SKPaintStyle.Fill; paint.Shader = null; return paint; }
     public static void Label(this SKCanvas c, string s, float x, float y, float size, SKColor col, bool bold = false, SKTextAlign align = SKTextAlign.Left, float max = 0)
     {
         var f = Font(bold ? 1 : 0, size); if (max > 0) s = Fit(s, f, max);

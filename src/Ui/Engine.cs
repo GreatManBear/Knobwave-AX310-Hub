@@ -36,7 +36,7 @@ sealed class Engine : IDisposable
     readonly LightShow show = new(); double shownAt; readonly LightsPage lightsPage; readonly TuningPage tuning;
     Page page; bool headerTouch; double toastAt = -10, toastFor = 1.5; string? toastKey; string toastText = "";
     int frames; double drawMs;
-    readonly float[] tabEnds; double pressedAt = -1; bool pressing; int pressX, pressY; readonly ClockPage clock; Page? before; double lastUse = Now, heldSince = -1; int heldButton = -1; bool? micMuted;
+    readonly float[] tabEnds; double pressedAt = -1; bool pressing; int pressX, pressY; readonly ClockPage clock; Page? before; SKRect offerAt; double lastUse = Now, heldSince = -1; int heldButton = -1; bool? micMuted;
     public static double Now => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
 
     public Engine(IDeck deck, AudioService audio, HubData data, WebPlayer web, ChromeLink chrome, HomeAssistant home, WebPlayer sites, GoogleHome google)
@@ -48,7 +48,7 @@ sealed class Engine : IDisposable
         google.Said += s => Toast(s, 3); _ = Task.Run(WindowCapture.Warm);
         page = pages.FirstOrDefault(p => p.Name.Equals(Config.Current.StartPage, StringComparison.OrdinalIgnoreCase)) ?? pages[0];
         deck.NextLight = held => show.Next(Now, held); deck.Event += e => Post(() => Handle(e));
-        audio.Changed += Wake; data.Changed += Wake; web.Changed += Wake; sites.Changed += Wake; google.Changed += Wake; chrome.Changed += Wake; home.Changed += Wake; Config.Changed += Redraw; Config.Changed += () => Post(Lights); windows.Changed += () => Post(Lights);
+        audio.Changed += Wake; data.Changed += Wake; web.Changed += Wake; sites.Changed += Wake; google.Changed += Wake; chrome.Changed += Wake; Pc.Changed += Wake; home.Changed += Wake; Config.Changed += Redraw; Config.Changed += () => Post(Lights); windows.Changed += () => Post(Lights);
         Microsoft.Win32.SystemEvents.SessionSwitch += OnSession;
         chrome.PlayRequested += (url, t) => Post(() => PlayOnDeck(url, t));
         sender = new Thread(Send) { IsBackground = true, Name = "sender" }; sender.Start();
@@ -126,7 +126,7 @@ sealed class Engine : IDisposable
                 }
                 wait = Math.Min(Math.Min(rest.Now == Shade.Bright ? page.WaitMs : Math.Max(250, page.WaitMs), rest.WaitMs(Now, lastUse)), (60 - clock.Second) * 1000 + 20);
                 if (pressedAt > 0 && !pressing) wait = Math.Min(wait, 60); if (heldSince > 0) wait = Math.Min(wait, 60); if (TimerEnds > 0) wait = Math.Min(wait, (int)Math.Clamp(TimerLeft * 1000 + 5, 1, 60000));
-                if (show.Animated) wait = Math.Min(wait, (int)Math.Clamp((shownAt + LightStep - Now) * 1000 + 1, 1, 95));
+                if (show.Animated) wait = Math.Min(wait, (int)Math.Clamp((shownAt + show.Every - Now) * 1000 + 1, 1, 250));
                 if (watched.Count > 0) wait = Math.Min(wait, 500); if (toastAt > 0) wait = Math.Min(wait, (int)(toastLeft * 1000) + 10);
                 if (dirty && rest.Now != Shade.Dark)
                 {
@@ -141,6 +141,12 @@ sealed class Engine : IDisposable
         page.Leave();
     }
 
+    public void Bench()
+    {
+        using var on = SKSurface.Create(new SKImageInfo(800, 480, SKColorType.Bgra8888, SKAlphaType.Opaque)); double paint = 0; const int N = 400; for (int i = 0; i < 50; i++) Paint(on.Canvas);
+        double t = Now; for (int i = 0; i < N; i++) { Paint(on.Canvas); on.Canvas.Flush(); } paint = (Now - t) * 1000 / N; using var pix = on.PeekPixels(); string all = $"paint {paint:0.00} ms";
+        foreach (int q in new[] { 90, 85, 80 }) { long size = 0; t = Now; for (int i = 0; i < N; i++) { using var j = pix.Encode(new SKJpegEncoderOptions(q, SKJpegEncoderDownsample.Downsample420, SKJpegEncoderAlphaOption.Ignore)); size = j.Size; } all += $", jpeg {q}: {(Now - t) * 1000 / N:0.00} ms {size / 1024} KB"; } Log.Write(all);
+    }
     /// Pages that failed since the start; the install check reads it.
     public static int Faults; string lastFault = "";
     /// A page that breaks must not take the deck with it: note it once and go back to the mixer.
@@ -173,7 +179,7 @@ sealed class Engine : IDisposable
             case TouchEvent t:
                 pressing = t.Phase != TouchPhase.Up; if (t.Phase == TouchPhase.Down) { pressX = t.X; pressY = t.Y; } else if (Math.Abs(t.X - pressX) + Math.Abs(t.Y - pressY) > 24) pressedAt = -1; if (t.Phase == TouchPhase.Down) pressedAt = Now; dirty = true;
                 if (t.Phase == TouchPhase.Down) headerTouch = !page.FullScreen && t.Y < 56;
-                if (headerTouch) { if (t.Phase == TouchPhase.Down && t.X >= tabEnds[^1] + 6) Open(clock); else if (t.Phase == TouchPhase.Down) { int i = Math.Max(0, Array.FindIndex(tabEnds, x => t.X < x)); if (t.X >= tabEnds[^1]) i = pages.Length - 1; if (page == pages[i]) page.Reselect(); else Go(i); dirty = true; } }
+                if (headerTouch && offerAt.Contains(t.X, 30)) { if (t.Phase == TouchPhase.Down) TakeOver(); } else if (headerTouch) { if (t.Phase == TouchPhase.Down && t.X >= tabEnds[^1] + 6) Open(clock); else if (t.Phase == TouchPhase.Down) { int i = Math.Max(0, Array.FindIndex(tabEnds, x => t.X < x)); if (t.X >= tabEnds[^1]) i = pages.Length - 1; if (page == pages[i]) page.Reselect(); else Go(i); dirty = true; } }
                 else page.Touch(t);
                 break;
         }
@@ -220,18 +226,20 @@ sealed class Engine : IDisposable
     }
 
     /// Nobody there: less light, fewer pictures, and in the dark none at all.
-    readonly Rest rest = new(); double drawnAt, movingAt = -99, shownFrom; byte[]? shown; bool sleptOnClock;
+    readonly Rest rest = new(); double drawnAt, movingAt = -99, shownFrom; byte[]? shown; bool sleptOnClock; double backAt = -1e9;
     public Shade Shade => rest.Now; public void ScreensOff(bool off) => Post(() => { rest.Screens(off, Now); }); public void Night(bool on) => Post(() => { rest.Night(on, Now); });
     /// For the tests: as if the deck had not been touched for this long.
     public void Forget(double seconds) => Post(() => lastUse = Now - seconds);
     void Dim()
     {
         var was = rest.Now; var now = rest.Decide(Now, lastUse, page.FullScreen && pages.Contains(page) && Now - movingAt < 20);
+        if (Now - rest.Watched < 1.5) Pc.Seen();
         if (now != was)
         {
             Log.Write(now == Shade.Bright ? "somebody is back" : $"nobody there: {was} -> {now}"); Audio.Calm = now != Shade.Bright; dirty = true;
             if (now == Shade.Dark && page != clock) { Open(clock); clock.Idle = sleptOnClock = true; } // lets go of video, cameras and meters
-            else if (was == Shade.Dark && sleptOnClock) { sleptOnClock = false; if (page == clock && clock.Idle && !clock.Locked) Back(); }
+            else if (now == Shade.Dim && page != clock && !page.FullScreen && Config.Current.IdleClockMinutes > 0) { Open(clock); clock.Idle = sleptOnClock = true; } // the screen saver
+            else if (now == Shade.Bright && sleptOnClock) { sleptOnClock = false; backAt = Now; if (page == clock && clock.Idle && !clock.Locked) Back(); }
             Lights();
         }
         if (Deck.Connected) rest.Step(Now, Deck.Send);
@@ -242,10 +250,10 @@ sealed class Engine : IDisposable
         Announce(); Dim();
         if (TimerEnds > 0 && Now >= TimerEnds) { TimerEnds = -1; flashUntil = Now + 8; Toast("Time is up"); System.Media.SystemSounds.Exclamation.Play(); lastUse = Now; Lights(); }
         if (flashUntil > 0 && Now > flashUntil) { flashUntil = -1; Lights(); }
-        if (show.Animated && (Now - shownAt >= LightStep - .001 || Now - turned.Max() < DialTime && Dials() is { } d && dials is not null && !d.SequenceEqual(dials))) Lights();
+        if (show.Animated && (Now - shownAt >= show.Every - .001 || Now - turned.Max() < DialTime && Dials() is { } d && dials is not null && !d.SequenceEqual(dials))) Lights();
         if (Audio.State.Mic is { } m && m.Muted != micMuted) { micMuted = m.Muted; Lights(); }
         if (heldSince > 0 && Now - heldSince > .75) { int b = heldButton; heldSince = -1; heldButton = -1; Held(b); }
-        int idle = Config.Current.IdleClockMinutes; if (idle > 0 && page != clock && !page.FullScreen && Now - lastUse > idle * 60) { Open(clock); clock.Idle = true; }
+        int idle = Config.Current.IdleClockMinutes; if (idle > 0 && page != clock && !page.FullScreen && Now - Math.Max(Math.Max(lastUse, backAt), rest.Watched) > idle * 60) { Open(clock); clock.Idle = true; }
     }
     public void PlayPause() { Media.PlayPause(); _ = Task.Delay(250).ContinueWith(_ => Media.Current()).Unwrap().ContinueWith(t => Toast(t.Status == TaskStatus.RanToCompletion && t.Result is { } k ? k.Title : "Play / pause")); }
     void Held(int button)
@@ -254,12 +262,27 @@ sealed class Engine : IDisposable
         Actions.Run(this, what);
     }
     static string Pressed(int button) { var g = Config.Current; return button switch { 0 => g.PressMixerButton, 1 => g.PressVideoButton, 2 => g.PressHubButton, _ => g.PressPlayButton }; }
-    public void PlayOnDeck(string url, double time) { Go(1); video.Play(url, time); }
-    /// Hotkey: move what Chrome is playing, or open the copied link.
-    public void SendToDeck() => Post(() => { if (Chrome.Now is { } n) { _ = Media.PauseChrome(); PlayOnDeck(n.Url, n.Position); } else { Go(1); video.OpenCopied(); } });
+    public void PlayOnDeck(string url, double time) { Go(1); if (Played is { } p) p(url, time); else video.Play(url, time); }
+    /// Tests look here instead of opening the video.
+    public Action<string, double>? Played;
+    /// What a browser on the PC is playing and the deck could take over: its title, or null.
+    public readonly PcVideo Pc = new(); public string? Offer => Chrome.Now?.Title is { Length: > 0 } t ? t : Pc.Now;
+    /// Every "Take over" button, the hotkey and the held Video button: go on here with what the PC is playing. Without anything, open the copied link.
+    public void TakeOver() => Post(() =>
+    {
+        if (Chrome.Now is { } n) { _ = Media.PauseChrome(); PlayOnDeck(n.Url, n.Position); return; }
+        if (Pc.Now is not { } title) { Go(1); video.OpenCopied(); return; }
+        var windows = WindowList.Get(); Toast("Taking over…", 5); _ = Task.Run(async () =>
+        {
+            Found? f = null; try { f = await Finder(Pc, windows).WaitAsync(TimeSpan.FromSeconds(6)); } catch (Exception e) { Log.Write("take over: " + e.Message); }
+            Post(() => { toastAt = -10; if (f?.Url is { } url) { _ = f.Pause(); PlayOnDeck(url, f.Position); } else if (f is { Window: not 0 }) { Go(1); video.ShowWindow(f.Window); } else { PlayOnDeck("https://www.youtube.com/results?search_query=" + Uri.EscapeDataString(title), 0); Toast("Its tab is hidden: pick it here", 4); } });
+        });
+    });
+    public SKRect OfferAt => offerAt; public nint TestWindow => Web.CaptureHandle;
+    public static Func<PcVideo, IReadOnlyList<PcWindow>, Task<Found?>> Finder = (pc, windows) => pc.Find(windows);
 
     /// When each knob was last turned: its ring shows the volume until it has been left alone for a moment.
-    readonly double[] turned = [-9, -9, -9, -9, -9, -9]; Dial?[]? dials; const double LightStep = .052, DialTime = 1.8;
+    readonly double[] turned = [-9, -9, -9, -9, -9, -9]; Dial?[]? dials; const double DialTime = 1.8;
     Dial?[]? Dials() { if (turned.Max() < Now - DialTime) return null; var d = new Dial?[6]; for (int i = 0; i < 6; i++) if (Now - turned[i] < DialTime && ChannelFor(i) is { } ch) d[i] = new(ch.Volume, ch.Muted, i < 2 ? Themes.Current.Led : ch.Colour); return d; }
     /// Buttons, rings and strip, as chosen on the Lights page.
     public void Lights()
@@ -290,6 +313,10 @@ sealed class Engine : IDisposable
                 if (on) c.Box(new SKRect(mid - 28, 48, mid + 28, 52), Draw.Accent, 2);
             }
             string time = DateTime.Now.ToString("t"); c.Label(time, 788, 36, 19, Draw.Text, true, SKTextAlign.Right); float left = 788 - Draw.Measure(time, 19, true) - 12;
+            offerAt = SKRect.Empty; if (Offer is not null)
+            {   // on every page: one tap brings the PC's video here
+                float room = left - tabEnds[^1] - 4, wide = room >= 126 ? 122 : 46; offerAt = new(left - wide, 8, left, 48); c.Box(offerAt, Draw.Accent, 20); c.Glyph(Icons.Play, offerAt.Left + 23, 28, 18, Draw.OnAccent); if (wide > 46) c.Label("Take over", offerAt.Left + 38, 34, 16, Draw.OnAccent, true); left -= wide + 12;
+            }
             string date = Local.Day(DateTime.Now); if (left - Draw.Measure(date, 17, false) < tabEnds[^1] + 4) date = ""; c.Label(date, left, 36, 17, Draw.Dim, false, SKTextAlign.Right); left -= Draw.Measure(date, 17, false) + 12;
             if (Data.Temperature is { } t && Local.Degrees(t) is var deg && left - Draw.Measure(deg, 17, false) > tabEnds[^1] + 4) c.Label(deg, left, 36, 17, Draw.Dim, false, SKTextAlign.Right);
         }
