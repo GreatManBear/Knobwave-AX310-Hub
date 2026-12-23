@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
-namespace Sixdeck.Video;
+namespace Knobwave.Video;
 
 public sealed record PlayerState(string Url, string Title, bool HasVideo, bool Filled, bool Typing, double Time, double Duration, bool Paused, double Rate, bool Ad, bool Captions)
 {
@@ -43,7 +43,7 @@ public sealed class WebPlayer : Form
         Show(); CaptureHandle = Handle;
         // Keep rendering although no monitor shows the window; keep video out of overlays the capture handles poorly.
         var opt = new CoreWebView2EnvironmentOptions("--disable-features=CalculateNativeWinOcclusion --disable-direct-composition-video-overlays --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --autoplay-policy=no-user-gesture-required" + (StandIn is null ? "" : " --use-fake-device-for-media-stream"));
-        var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Sixdeck", Environment.GetEnvironmentVariable("AX310_TEST") is null or "google" ? "WebView2" : "WebView2-test"), opt);
+        var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Knobwave", Environment.GetEnvironmentVariable("AX310_TEST") is null or "google" ? "WebView2" : "WebView2-test"), opt);
         controller = await env.CreateCoreWebView2ControllerAsync(Handle);
         controller.ShouldDetectMonitorScaleChanges = false; controller.RasterizationScale = 1; controller.ZoomFactor = zoom; controller.Bounds = new Rectangle(0, 0, 800, 480);
         var web = controller.CoreWebView2; web.IsMuted = muted;

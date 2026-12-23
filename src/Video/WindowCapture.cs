@@ -7,7 +7,7 @@ using Windows.Graphics.Capture;
 using Windows.Graphics.DirectX;
 using Windows.Graphics.DirectX.Direct3D11;
 using WinRT;
-namespace Sixdeck.Video;
+namespace Knobwave.Video;
 
 /// Captures one window with Windows.Graphics.Capture, shrinking on the GPU before reading back.
 /// Works while the window is covered, not while it is minimised.
