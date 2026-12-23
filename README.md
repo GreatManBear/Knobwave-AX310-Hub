@@ -1,39 +1,42 @@
-# Sixdeck
+# Knobwave
 
 A new app for the **AVerMedia Live Streamer AX310**. It turns the screen, knobs, buttons and lights into a small control
-deck for your Windows PC. No account, no Creator Central, no driver, no admin rights.
+deck for your Windows PC. No account, no Creator Central, no driver.
 
-![Sixdeck's pages](docs/screens.jpg)
+![Knobwave's pages](docs/screens.jpg)
 
 - **Mixer:** a slider and a knob for every app, plus microphone and master.
 - **Video:** YouTube, any website, or a window of your PC, with touch.
-- **Hub:** weather, markets and headlines.
+- **Hub:** weather, the newest headlines, and markets with pre-market and after-hours prices.
 - **Home:** whatever you have in Google Home or Home Assistant.
 - **Security:** live cameras with sound, talk and spoken replies; locks, doors, alarms and detectors.
 - **PC:** load, temperatures, power plans.
-- **Lights:** themes, or follow Windows' Dynamic Lighting.
+- **Apps:** programs, shortcuts, sounds, timers and more, on tiles you choose. The four buttons can do the same.
+- **Lights:** waves and other effects for the strip, buttons and knobs. Turn a knob and its ring shows the volume.
 
 ## Install
 
 Needs Windows 11 24H2.
 
-1. Download **Sixdeck-win-x64.zip** from the [latest release](https://github.com/GreatManBear/sixdeck/releases/latest).
-2. Unzip it and start `Sixdeck.exe`.
+Download and run **Knobwave-Setup.exe** from the [latest release](https://github.com/GreatManBear/knobwave/releases/latest). It
+starts with Windows if you like, and you can remove it under Settings > Apps. Prefer no installer? Unzip
+**Knobwave-win-x64.zip** and start `Knobwave.exe`.
 
-The app is not signed, so Windows may warn the first time: **More info > Run anyway**. GitHub builds the download from
-the code you see here.
+Neither is signed, so Windows may warn the first time: **More info > Run anyway**. GitHub builds both from the code you
+see here.
 
 To build it yourself, get the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and run:
 
 ```
-git clone https://github.com/GreatManBear/sixdeck
-cd sixdeck
+git clone https://github.com/GreatManBear/knobwave
+cd knobwave
 dotnet publish src -c Release -o app
-app\Sixdeck.exe
+app\Knobwave.exe
 ```
 
-Right-click the tray icon to sign in to Google Home, connect Home Assistant, add the Chrome button or edit the settings.
-No deck at hand? Try `app\Sixdeck.exe --sim`.
+Right-click the tray icon to sign in to Google Home, connect Home Assistant, choose buttons and apps, show a clock on the
+sign-in screen, add the Chrome button or edit the settings.
+No deck at hand? Try `app\Knobwave.exe --sim`.
 
 ## Buttons
 
@@ -42,15 +45,15 @@ No deck at hand? Try `app\Sixdeck.exe --sim`.
 | Knobs | Turn for volume, push to mute | |
 | Top left | Mixer, next apps | Mute microphone |
 | Top right | Video | Bring over the video from Chrome |
-| Bottom left | Hub, Home, Security, PC | Clock |
+| Bottom left | Hub, then the next tab | Clock |
 | Bottom right | Play / pause | Next track |
 
 ## Good to know
 
-- Google has no public API for PCs, so Sixdeck works through [home.google.com](https://home.google.com) in its own
+- Google has no public API for PCs, so Knobwave works through [home.google.com](https://home.google.com) in its own
   browser. A change by Google can break it.
 - A lock shows as unlocked only when the lock itself reports it. PINs are never saved.
-- Nothing is collected. Sixdeck only talks to the services you use.
+- Nothing is collected. Knobwave only talks to the services you use.
 - Early days: built and tested with one deck on one PC.
 
 MIT licence. Protocol work by Christian Parpart, see [NOTICE.md](NOTICE.md). Not affiliated with AVerMedia.
