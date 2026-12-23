@@ -45,7 +45,7 @@ public sealed class Config
     public string LightStrip { get; set; } = "Wave";
     /// Wave, Page, Steady, Pulse, Music or Off
     public string ButtonLights { get; set; } = "Wave";
-    /// Wave, Ripple, Drift, Rainbow, Steady, Pulse, Music or Off. While you turn a knob its ring shows the volume.
+    /// Wave (a rainbow turning inside each dial), Ripple, Drift, Rainbow, Steady, Pulse, Music or Off. While you turn a knob its ring shows the volume.
     public string RingLights { get; set; } = "Wave";
     /// "#RRGGBB", or empty for the theme colour.
     public string StripColour { get; set; } = "";
