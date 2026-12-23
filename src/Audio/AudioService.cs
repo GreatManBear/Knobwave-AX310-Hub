@@ -5,7 +5,7 @@ using System.Text;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 using SkiaSharp;
-namespace AX310Hub.Audio;
+namespace Sixdeck.Audio;
 
 public sealed record Channel(string Key, string Name, SKImage? Icon, SKColor Colour, float Volume, bool Muted, float Peak, bool Active);
 public sealed record Endpoint(string Id, string Name, string Device, bool IsDefault);
