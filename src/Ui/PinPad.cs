@@ -1,61 +1,78 @@
-using AX310Hub.Data; using AX310Hub.Deck;
+using Sixdeck.Data; using Sixdeck.Deck;
 using SkiaSharp;
-namespace AX310Hub.Ui;
+namespace Sixdeck.Ui;
 
-/// The deck's own number pad for locks and doors that want a PIN. The PIN stays in here until it is handed to Google,
-/// is wiped right after, and is never saved or logged.
+/// Presses things for the Home and Security pages and follows what comes of it. A lock, door or alarm that wants a PIN
+/// gets a number pad, which closes as soon as the PIN is accepted. The tile then says "Unlocking" and the deck announces
+/// "Unlocked", on any page, once the lock itself reports it. The PIN is wiped at once and never saved or logged.
 sealed class PinPad(Engine e)
 {
-    enum Step { Typing, Opening, Checking, Done }
+    enum Step { Typing, Checking, Accepted, Done }
     static readonly string[] keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "del", "0", "ok"]; static readonly SKRect cancel = new(90, 396, 290, 456);
-    Entity? item; Step step; string pin = "", note = ""; bool bad; double since; int asked; string? down; GoogleHome G => e.Google;
-    public bool Open => item is not null;
-    public int WaitMs => step == Step.Typing ? 1000 : 150;
+    Entity? item, pressed; bool want, follow; int no; Step step; string pin = "", note = ""; bool bad; double since; string? down; ISmartHome H => e.HomeOf((item ?? pressed)!);
+    public bool Open => item is not null; public int WaitMs => step == Step.Typing ? 1000 : 150;
+    /// The tile that waits for a second tap.
+    public string Confirm { get; private set; } = ""; double confirmAt;
 
-    /// Things known to ask for a PIN get the pad at the first tap; it takes the place of tapping twice.
-    public bool Offer(Entity x) { if (x.On || !Config.Current.PinDevices.Contains(x.Id)) return false; Show(x); return true; }
-    void Show(Entity x) { item = x; step = Step.Typing; pin = note = ""; bad = false; asked = 0; down = null; since = Engine.Now; e.Redraw(); }
-    /// Google asked something after a tap. False: it is nothing this pad can answer.
-    public bool Asked()
+    static bool Known(Entity x) => x.NeedsPin || Config.Current.PinDevices.Contains(x.Id);
+    static void Learn(Entity x) { if (Known(x)) return; Config.Current.PinDevices.Add(x.Id); Config.Save(); }
+    /// A tap on a tile.
+    public void Press(Entity x)
     {
-        if (G.Prompt is not { } p || G.Tapped is not { } x) return false;
-        if (p.Kind == "confirm" && x.Sensitive) { G.Answer(""); return true; } // it was tapped twice already
-        if (p.Kind != "pin") return false; Learn(x); Show(x); return true;
+        if (x.Readable || x.Domain == "climate") return; if (x.Moving) { e.Toast(x.Words); return; }
+        bool on = !x.On; if (on && x.Domain is not "alarm_control_panel" && Known(x) || !on && x.Domain == "alarm_control_panel" && Known(x)) { Confirm = ""; Show(x, on); return; }
+        if (x.Sensitive && Confirm != x.Id) { Confirm = x.Id; confirmAt = Engine.Now; e.Redraw(); return; }
+        Confirm = ""; pressed = x; want = on; follow = true; H.Send(x, on, "", x.Sensitive); no = H.Last!.No; e.Redraw();
     }
-    static void Learn(Entity x) { if (Config.Current.PinDevices.Contains(x.Id)) return; Config.Current.PinDevices.Add(x.Id); Config.Save(); }
-    public void Close() { if (item is null) return; pin = ""; if (step != Step.Done) G.Cancel(); item = null; e.Redraw(); }
+    void Show(Entity x, bool on) { item = x; want = on; follow = false; To(Step.Typing); down = null; }
+    void To(Step s, string n = "", bool wrong = false) { step = s; note = n; bad = wrong; since = Engine.Now; pin = ""; e.Redraw(); }
+    public void Close() { if (item is null) return; pin = ""; item = null; e.Redraw(); }
+    public void Leave() { if (follow || item is not null && step == Step.Checking) e.Watch((item ?? pressed)!, want, no); Close(); Confirm = ""; follow = false; }
 
+    /// Returns true when something changed.
     public bool Tick()
     {
-        if (item is null) return false; var before = (step, note); bool opened = G.Entities.FirstOrDefault(x => x.Id == item.Id) is { } now && now.On && !item.On; double age = Engine.Now - since;
-        void To(Step s, string n = "", bool wrong = false) { step = s; note = n; bad = wrong; since = Engine.Now; if (s is Step.Typing or Step.Done) pin = ""; }
-        if (step is Step.Opening or Step.Checking)
+        if (Confirm != "" && Engine.Now - confirmAt > 6) { Confirm = ""; return true; }
+        if (item is null)
         {
-            if (opened) To(Step.Done);
-            else if (G.Prompt is { } p && p.Id != asked)
+            if (!follow || H.Last is not { } r || r.No != no || r.Reply == Reply.Sending) return false; var x = pressed!; follow = false; if (r.Reply is Reply.Sent or Reply.Done) { if (x.Sensitive) e.Watch(x, want, no); return true; }
+            switch (r.Reply)
             {
-                if (step == Step.Checking) To(Step.Typing, "Wrong PIN. Try again.", true);
-                else if (p.Kind == "other") { item = null; pin = ""; e.AskGoogle(); return true; }
-                else { asked = p.Id; if (p.Kind == "pin") Learn(item); G.Answer(p.Kind == "pin" ? pin : ""); pin = ""; To(Step.Checking); }
+                case Reply.Pin or Reply.Wrong: Learn(x); Show(x, want); break;
+                case Reply.Yes: Confirm = x.Id; confirmAt = Engine.Now; pressed = x; break;
+                case Reply.Blocked: e.Toast("Too many tries. Wait a while."); break;
+                case Reply.Failed: e.Toast($"{x.Name}: {(r.Note == "" ? "did not work" : r.Note)}"); break;
+                case Reply.Quiet: e.Toast($"{x.Name} has not answered. Check it."); break;
             }
-            else if (G.Note != "") To(Step.Typing, G.Note.Contains("maximum") ? "Too many tries. Wait a while." : G.Note, true);
-            else if (age > 20) To(Step.Typing, "No answer. Check the door.", true);
+            return true;
         }
-        else if (step == Step.Done && age > 1.6) { item = null; return true; }
-        else if (step == Step.Typing && age > 45) { Close(); return true; }
-        return before != (step, note);
+        double age = Engine.Now - since;
+        if (step == Step.Done && age > 1.5 || step == Step.Accepted && age > 1.2 || step == Step.Typing && age > 45) { Close(); return true; }
+        if (step is Step.Typing or Step.Accepted or Step.Done || H.Last is not { } a || a.No != no) return false; var now = H.Entities.FirstOrDefault(x => x.Id == item.Id);
+        switch (a.Reply)
+        {
+            case Reply.Pin or Reply.Wrong: To(Step.Typing, "Wrong PIN. Try again.", true); return true;
+            case Reply.Blocked: To(Step.Typing, "Too many tries. Wait a while.", true); return true;
+            case Reply.Failed or Reply.Yes: To(Step.Typing, a.Note == "" ? "That did not work." : a.Note, true); return true;
+            case Reply.Sent or Reply.Done when now?.Is(want) == true: To(Step.Done); return true;
+            case Reply.Sent or Reply.Done or Reply.Quiet: e.Watch(item, want, no); To(Step.Accepted); return true;
+        }
+        if (age > 25) { To(Step.Typing, "No answer. Try again.", true); return true; }
+        return false;
     }
+    static string Verb(Entity x, bool on) => x.Domain switch { "lock" => on ? "Unlock" : "Lock", "alarm_control_panel" => on ? "Arm" : "Disarm", "cover" or "valve" => on ? "Open" : "Close", _ => on ? "Turn on" : "Turn off" };
+    public static string Ask(Entity x) => "Tap again to " + Verb(x, !x.On).ToLowerInvariant();
     static SKRect Key(int i) => SKRect.Create(396 + i % 3 * 132, 12 + i / 3 * 116, 124, 108);
     public void Paint(SKCanvas c)
     {
-        var x = item!; bool cover = x.Domain == "cover", done = step == Step.Done; c.Clear(Draw.Bg);
-        c.Glyph(done ? cover ? Icons.Check : Icons.Unlock : cover ? Icons.Window : Icons.Lock, 190, 92, 56, done ? Draw.Up : Draw.Accent);
-        c.Label(done ? cover ? "Open" : "Unlocked" : (cover ? "Open " : "Unlock ") + x.Name, 190, 180, 26, done ? Draw.Up : Draw.Text, true, SKTextAlign.Center, 350);
+        var x = item!; bool ok = step == Step.Accepted, done = step == Step.Done || ok; c.Clear(Draw.Bg);
+        c.Glyph(ok ? Icons.Check : done ? x.Domain == "lock" && want ? Icons.Unlock : Icons.Check : HomePage.Glyph(x), 190, 92, 56, done ? Draw.Up : Draw.Accent);
+        c.Label(ok ? "PIN accepted" : done ? H.Entities.FirstOrDefault(y => y.Id == x.Id)?.Words ?? "Done" : Verb(x, want), 190, 176, 26, done ? Draw.Up : Draw.Text, true, SKTextAlign.Center, 350); c.Label(x.Name, 190, 206, 19, Draw.Dim, false, SKTextAlign.Center, 350);
         if (!done)
         {
-            int n = step == Step.Typing ? pin.Length : 0; float gap = Math.Min(30, 330f / Math.Max(1, n)); for (int i = 0; i < n; i++) c.DrawCircle(190 + (i - (n - 1) / 2f) * gap, 236, 9, Draw.Fill(Draw.Text));
-            string s = step == Step.Opening ? "Asking Google…" : step == Step.Checking ? "Checking…" : n > 0 ? "" : note != "" ? note : "Enter the PIN";
-            c.Label(s, 190, n > 0 ? 290 : 243, 20, bad && n == 0 ? Draw.Down : Draw.Dim, bad && n == 0, SKTextAlign.Center, 360);
+            int n = step == Step.Typing ? pin.Length : 0; float gap = Math.Min(30, 330f / Math.Max(1, n)); for (int i = 0; i < n; i++) c.DrawCircle(190 + (i - (n - 1) / 2f) * gap, 262, 9, Draw.Fill(Draw.Text));
+            string s = step == Step.Checking ? "Checking the PIN…" : n > 0 ? "" : note != "" ? note : "Enter the PIN";
+            c.Label(s, 190, 269, 20, bad && n == 0 ? Draw.Down : Draw.Dim, bad && n == 0, SKTextAlign.Center, 360);
             c.Box(cancel, Draw.Raised, 30); c.Label("Cancel", cancel.MidX, cancel.MidY + 7, 20, Draw.Text, true, SKTextAlign.Center);
         }
         for (int i = 0; i < keys.Length; i++)
@@ -68,17 +85,11 @@ sealed class PinPad(Engine e)
     public void Touch(TouchEvent t)
     {
         if (t.Phase == TouchPhase.Up) { down = null; e.Redraw(); return; }
-        if (t.Phase != TouchPhase.Down || step == Step.Done) return; e.Redraw();
+        if (t.Phase != TouchPhase.Down || step is Step.Done or Step.Accepted) return; e.Redraw();
         if (t.X < 380) { if (t.Y > 380) Close(); return; }
         if (step != Step.Typing) return; int i = Math.Clamp((t.X - 392) / 132, 0, 2) + Math.Clamp((t.Y - 8) / 116, 0, 3) * 3; string k = down = keys[i]; since = Engine.Now;
         if (k == "del") { if (pin != "") pin = pin[..^1]; }
         else if (k != "ok") { if (pin.Length < 12) pin += k; }
-        else if (pin != "") Send();
-    }
-    void Send()
-    {
-        note = ""; bad = false; since = Engine.Now;
-        if (G.Entities.FirstOrDefault(x => x.Id == item!.Id) is { On: true }) { pin = ""; step = Step.Done; return; } // opened meanwhile: another press would lock it
-        if (G.Prompt is { Kind: "pin" } p) { asked = p.Id; G.Answer(pin); pin = ""; step = Step.Checking; } else { asked = 0; step = Step.Opening; G.Tap(item!); }
+        else if (pin != "") { string typed = pin; To(Step.Checking); H.Send(item!, want, typed, true); no = H.Last!.No; }
     }
 }

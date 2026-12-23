@@ -1,6 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
-namespace AX310Hub.Data;
+namespace Sixdeck.Data;
 
 /// API keys, encrypted by Windows for this user account (DPAPI).
 public static class Secrets

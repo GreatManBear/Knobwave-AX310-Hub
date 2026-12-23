@@ -6,7 +6,7 @@ const send = (path, body) => chrome.runtime.sendMessage({ path, body }).catch(()
 async function playOnDeck() {
   const v = video(); if (!watching()) return false;
   const ok = await send('/play', { url: location.href, time: v ? v.currentTime : 0 });
-  if (ok) v?.pause(); else flash('AX310 Hub is not running');
+  if (ok) v?.pause(); else flash('Sixdeck is not running');
   return ok;
 }
 function flash(text) {

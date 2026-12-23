@@ -1,0 +1,47 @@
+// A made-up home behind Google's own message format, for tests. Nothing here talks to a network.
+(() => {
+  if (window.top !== window) return; const did = s => chrome.webview.postMessage({ home: { did: 'FAKE ' + s } });
+  const w = v => typeof v === 'boolean' ? [null, null, null, v] : typeof v === 'number' ? [null, v] : Array.isArray(v) ? [null, null, null, null, null, [v.map(w)]] : v && typeof v === 'object' ? [null, null, null, null, [Object.entries(v).map(([k, x]) => [k, w(x)])]] : [null, null, v];
+  const uid = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0'), devs = []; let n = 0;
+  const dev = (room, name, type, can, state, info = {}, more = {}) => { const d = { id: uid(++n), room, name, type, can, state: { deviceStatus: { online: true }, ...state }, info, ...more }; devs.push(d); return d; };
+  dev('Hall', 'Front Door', 'LOCK', ['LockUnlock'], { lockUnlock: { isLocked: true } }, {}, { pin: '2468' });
+  dev('Hall', 'Side Door', 'LOCK', ['LockUnlock'], { lockUnlock: { isLocked: true } }, {}, { ack: true });
+  dev('Garden', 'Back Door', 'LOCK', ['LockUnlock'], { lockUnlock: { isLocked: true } }, {}, { stuck: true });
+  dev('Garage', 'Garage Door', 'GARAGE', ['OpenClose'], { openClose: { openPercent: 0 } }, { discreteOnlyOpenClose: true }, { ack: true, slow: 5000 });
+  const a = dev('Kitchen', 'Counter', 'LIGHT', ['OnOff', 'Brightness'], { onOff: { onOff: true }, brightness: { brightness: 60 } }), b = dev('Kitchen', 'Table', 'LIGHT', ['OnOff', 'Brightness', 'ColorSetting'], { onOff: { onOff: false }, brightness: { brightness: 100 } }, { colorModel: 'rgb', colorTemperatureRange: { temperatureMinK: 2200, temperatureMaxK: 6500 } });
+  dev('Kitchen', 'Kitchen lights', 'DEVICE_GROUP', ['OnOff', 'Brightness'], null, {}, { members: [a, b] });
+  dev('Bedroom', 'Ceiling fan', 'FAN', ['OnOff', 'FanSpeed'], { onOff: { onOff: true } }); dev('Bedroom', 'Blinds', 'BLINDS', ['OpenClose'], { openClose: { openPercent: 40 } }); dev('Bedroom', 'Humidifier', 'HUMIDIFIER', ['OnOff'], { onOff: { onOff: false } });
+  dev('Living room', 'TV', 'TV', ['OnOff', 'MediaState', 'Volume'], { onOff: { onOff: true }, mediaState: { playbackState: 'playing' }, volume: { currentVolume: 12 } }, { volumeMaxLevel: 50 }); dev('Living room', 'Speaker', 'SPEAKER', ['MediaState', 'Volume'], { mediaState: { playbackState: 'unknown' }, volume: { currentVolume: 30 } });
+  dev('Living room', 'Vacuum', 'VACUUM', ['StartStop', 'Dock'], { startStop: { startStop: 'stop' } }); dev('Living room', 'Heating', 'THERMOSTAT', ['TemperatureSetting'], { temperatureSetting: { mode: 'heat', ambientAirTemperatureF: 68, thermostatTemperatureSetpointF: 70 } }, { thermostatTemperatureUnit: 'F', availableThermostatModes: ['off', 'heat', 'cool', 'heatcool', 'eco'] });
+  dev('Hall', 'Smoke alarm', 'SMOKE_DETECTOR', ['SensorState'], { sensorState: { currentSensorStateData: [{ name: 'SmokeLevel', currentSensorState: 'no smoke detected' }] } }); dev('Bedroom', 'Air', 'SENSOR', ['TemperatureSetting'], { temperatureSetting: { mode: 'sensor', ambientAirTemperatureF: 71.5 } }, { thermostatTemperatureUnit: 'F' });
+  dev('Garden', 'Yard cam', 'CAMERA', ['OnOff', 'CameraStream', 'Toggles'], { onOff: { onOff: true }, toggles: { currentToggleSettings: { spot_light: false } } }, { cameraStreamSupportedProtocols: ['hls'], availableToggles: [{ name: 'spot_light', name_values: [{ lang: 'en', name_synonym: ['Spotlight'] }] }] });
+  dev('Kitchen', 'Old plug', 'OUTLET', ['OnOff'], { deviceStatus: { online: false, error: 'deviceOffline' } }); dev('Kitchen', 'Coffee machine', 'OUTLET', ['OnOff'], { onOff: { onOff: false } });
+  if (location.hash !== '#nobell') dev('Porch', 'Doorbell', 'DOORBELL', ['CameraStream', 'Talk'], { onOff: { onOff: true } });
+  const graph = () => { const rooms = [...new Set(devs.map(d => d.room))]; return [null, [['home', 'Home', null, null, null, rooms.map(r => ['r', null, r, [], devs.filter(d => d.room === r).map(d => [[d.id, ['maker', 'x' + d.id]]])]), devs.map(d => { const x = Array(40).fill(null); x[0] = [d.id, ['maker', 'x' + d.id]]; x[3] = d.name; x[5] = 'action.devices.types.' + d.type; x[6] = d.can.map(t => 'action.devices.traits.' + t); x[17] = [null, d.name]; x[19] = [Object.entries(d.info).map(([k, v]) => [k, w(v)])]; if (d.members) { x[20] = ['action.devices.types.LIGHT']; x[39] = d.members.map(m => [[[m.id]]]); } return x; })]]]; };
+  const traits = s => Object.entries(s).map(([k, v]) => [k, Object.entries(v).map(([p, x]) => [p, w(x)])]); let fails = 0;
+  const change = body => body[0].map(([[id], [[trait, params]]]) => {
+    const d = devs.find(x => x.id === id), p = Object.fromEntries(params), refuse = why => { did(`refused ${d.name}: ${why}`); return [[id], traits({ deviceStatus: { online: true, error: why } })]; };
+    if (d.pin && !p.pin) return refuse('pinNeeded'); if (d.pin && p.pin[2] !== d.pin) return refuse(++fails > 3 ? 'tooManyFailedAttempts' : 'challengeFailedPinNeeded'); if (d.ack && !p.ack) return refuse('ackNeeded'); fails = 0;
+    const plain = v => v[1] ?? v[2] ?? v[3]; did(`took ${d.name} ${trait} ${params.filter(x => x[0] !== 'pin').map(([k, v]) => k + '=' + (plain(v) ?? 'set')).join(' ')}`);
+    if (!d.stuck) setTimeout(() => { for (const [k, v] of params) if (k !== 'pin' && k !== 'ack') { if (trait === 'toggles') d.state.toggles.currentToggleSettings.spot_light = v[4][0][0][1][3]; else (d.state[trait] ??= {})[k] = plain(v); } }, d.slow ?? (d.type === 'LOCK' ? 1500 : 200));
+    return [[id], traits({ [trait]: Object.fromEntries(params.filter(x => x[0] !== 'pin').map(([k, v]) => [k, plain(v) ?? ''])), deviceStatus: { online: true } })]; // like Google, it repeats what was asked before it happened
+  });
+  window.XMLHttpRequest = class extends EventTarget {
+    open(m, u) { this.u = u; } setRequestHeader() { }
+    send(b) { setTimeout(() => { const m = this.u.split('/').pop(), j = JSON.parse(b ?? '[]'); this.status = 200; this.responseText = JSON.stringify(m === 'GetHomeGraph' ? graph() : m === 'signal' ? { sdp: j.sdp, mediaStreamId: 'stream-1' } : m === 'SendTalkback' ? (did(`talkback ${j[2]} on ${j[1]}`), [j[0][0] && j[1] === 'stream-1' ? 1 : 0]) : m === 'UpdateTraits' ? [change(j)] : [j[0].map(([id]) => devs.find(d => d.id === id)).filter(d => d?.state).map(d => [[d.id], traits(d.state)])]); this.dispatchEvent(new Event('load')); }, 120); }
+  };
+  document.addEventListener('DOMContentLoaded', () => { const ask = (m, b) => { const x = new XMLHttpRequest(); x.open('POST', 'https://fake/x.v1.' + (m === 'GetHomeGraph' ? 'StructuresService/' : 'HomeControlService/') + m); x.setRequestHeader('a', 'b'); x.send(JSON.stringify(b)); }; ask('GetHomeGraph', []); setTimeout(() => ask('GetTraits', [devs.map(d => [d.id])]), 300); });
+  // The doorbell's tile, with a call between two ends inside this page. The far end says how loud the talking is that reaches it.
+  document.addEventListener('DOMContentLoaded', async () => {
+    const x = new AudioContext(), c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 640; c.height = 384; let n = 0; setInterval(() => { g.fillStyle = '#204060'; g.fillRect(0, 0, 640, 384); g.fillStyle = '#fc8'; g.fillRect(40 + n++ % 500, 150, 60, 90); }, 50);
+    const tone = x.createOscillator(), out = x.createMediaStreamDestination(); tone.connect(out); tone.start(); const far = new RTCPeerConnection(), near = new RTCPeerConnection();
+    far.onicecandidate = e => near.addIceCandidate(e.candidate ?? undefined).catch(() => { }); near.onicecandidate = e => far.addIceCandidate(e.candidate ?? undefined).catch(() => { });
+    const silent = x.createMediaStreamDestination().stream.getAudioTracks()[0]; near.addTransceiver(silent, { direction: 'sendrecv' }); near.addTransceiver('video', { direction: 'recvonly' });
+    const v = document.createElement('video'); v.muted = v.autoplay = true; const s = new MediaStream(); near.ontrack = e => { s.addTrack(e.track); v.srcObject = s; };
+    far.ontrack = e => { if (e.track.kind !== 'audio') return; const a = new Audio(); a.muted = true; a.srcObject = new MediaStream([e.track]); a.play(); const m = x.createAnalyser(), b = new Float32Array(2048); x.createMediaStreamSource(a.srcObject).connect(m); let loud = false; setInterval(() => { m.getFloatTimeDomainData(b); const l = Math.sqrt(b.reduce((p, q) => p + q * q, 0) / b.length); if (l > .003 !== loud) { loud = !loud; did(loud ? 'the doorbell hears a voice' : 'the doorbell hears nothing'); } }, 200); };
+    await near.setLocalDescription(await near.createOffer()); await far.setRemoteDescription(near.localDescription);
+    const [ear, eye] = far.getTransceivers(); ear.direction = 'sendrecv'; await ear.sender.replaceTrack(out.stream.getAudioTracks()[0]); eye.direction = 'sendonly'; await eye.sender.replaceTrack(c.captureStream(20).getVideoTracks()[0]); await far.setLocalDescription(await far.createAnswer());
+    const q = new XMLHttpRequest(); q.open('post', 'https://fake/signal'); q.addEventListener('load', async () => { await near.setRemoteDescription({ type: 'answer', sdp: JSON.parse(q.responseText).sdp }); }); q.send(JSON.stringify({ sdp: far.localDescription.sdp }));
+    const t = document.createElement('div'); t.className = 'tile-container'; t.innerHTML = '<ghw-device-tile><ghw-mini-player></ghw-mini-player><span class="footer-name">Doorbell</span><span class="status-text">Live</span></ghw-device-tile>'; const r = document.createElement('div'); r.textContent = 'Porch'; document.body.append(r, t); t.querySelector('ghw-mini-player').append(v);
+  });
+})();

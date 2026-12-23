@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
-namespace AX310Hub.Ui;
+namespace Sixdeck.Ui;
 
 /// A timer good to about half a millisecond. Ordinary Windows waits come in steps of up to 15.6 ms, which makes
 /// 30 pictures a second arrive in an uneven 31/47 ms rhythm.

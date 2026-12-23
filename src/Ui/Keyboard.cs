@@ -1,5 +1,5 @@
 using SkiaSharp;
-namespace AX310Hub.Ui;
+namespace Sixdeck.Ui;
 
 /// On-screen keyboard over the lower half of the deck. Hit returns a character, or one of the names below.
 sealed class Keyboard

@@ -1,6 +1,6 @@
 using System.Diagnostics;
-using AX310Hub.Data;
-namespace AX310Hub;
+using Sixdeck.Data;
+namespace Sixdeck;
 
 /// Where the Home Assistant key goes in. It is stored encrypted on this PC and only sent to your Home Assistant.
 sealed class ConnectForm : Form

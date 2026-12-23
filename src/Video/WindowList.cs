@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using SkiaSharp;
-namespace AX310Hub.Video;
+namespace Sixdeck.Video;
 
 public sealed record PcWindow(nint Handle, string Title, SKImage? Icon);
 

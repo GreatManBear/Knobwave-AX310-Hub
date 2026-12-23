@@ -1,24 +1,24 @@
 using System.Diagnostics;
-using AX310Hub.Data; using AX310Hub.Deck;
+using Sixdeck.Data; using Sixdeck.Deck;
 using SkiaSharp;
-namespace AX310Hub.Ui;
+namespace Sixdeck.Ui;
 
 /// Weather, markets and headlines at a glance. Tap a market for its chart, or the headline for the full list.
 sealed class HubPage(Engine e) : Page(e)
 {
     public override string Name => "Hub";
-    int seen = -1, headline; double rotated; bool newsOpen, opened; int scroll, downX, downY, downScroll;
+    int seen = -1, headline; double rotated; bool newsOpen, opened; readonly Glide news = new(); int scroll => news.Pos; int downX, downY; int MaxNews => Math.Max(0, E.Data.News.Count * RowH - 412);
     static readonly SKRect Weather = new(12, 64, 270, 384), Mkt = new(282, 64, 788, 384), News = new(12, 396, 788, 468);
     const int RowH = 68;
 
     public override void Enter() { E.Data.Wanted = true; seen = -1; newsOpen = false; stock = null; rotated = Engine.Now; }
     public override void Leave() => E.Data.Wanted = false;
-    public override int WaitMs => newsOpen || stock is not null ? 60000 : Math.Max(50, (int)((rotated + 9.02 - Engine.Now) * 1000));
+    public override int WaitMs => newsOpen && news.Moving ? 12 : newsOpen || stock is not null ? 60000 : Math.Max(50, (int)((rotated + 9.02 - Engine.Now) * 1000));
     public override bool Tick()
     {
         bool c = seen != E.Data.Version; seen = E.Data.Version;
         if (!newsOpen && stock is null && Engine.Now - rotated > 9) { rotated = Engine.Now; headline++; c = true; }
-        return c;
+        return newsOpen && news.Tick(MaxNews) || c;
     }
     public override void Paint(SKCanvas c)
     {
@@ -37,7 +37,7 @@ sealed class HubPage(Engine e) : Page(e)
     {
         string city = Config.Current.City.Trim(); c.Box(Weather, Draw.Panel); c.Label(DateTime.Now.ToString("dddd"), 28, 98, 22, Draw.Text, true, max: 226); c.Label(DateTime.Now.ToString("MMMM d"), 28, 126, 18, Draw.Dim, max: 226);
         if (city == "") c.Wrapped("For the weather, set your city in config.json from the tray icon.", 28, 250, 17, Draw.Dim, 226, 4, 23);
-        else { c.Label(E.Data.Temperature is double t ? $"{t:0}°C" : "…", 28, 300, 64, Draw.Text, true, max: 226); c.Label(city, 28, 340, 18, Draw.Dim, max: 226); }
+        else { c.Label(E.Data.Temperature is double t ? Local.Degrees(t) : "…", 28, 300, 64, Draw.Text, true, max: 226); c.Label(city, 28, 340, 18, Draw.Dim, max: 226); }
     }
 
     // ---- one symbol, full page
@@ -85,17 +85,18 @@ sealed class HubPage(Engine e) : Page(e)
     public override bool Reselect() { bool was = newsOpen || stock is not null; newsOpen = false; stock = null; E.Redraw(); return was; }
     public override void Touch(TouchEvent t)
     {
-        if (t.Phase == TouchPhase.Down) { downX = t.X; downY = t.Y; downScroll = scroll; if (newsOpen) return; }
+        if (t.Phase == TouchPhase.Down) { downX = t.X; downY = t.Y; if (newsOpen) { news.Down(); return; } }
+        if (newsOpen && t.Phase == TouchPhase.Up) news.Up();
         // Only the news list scrolls; everything else reacts on touch-down.
         bool tap = newsOpen || opened ? t.Phase == TouchPhase.Up && !opened && Math.Abs(t.X - downX) < 20 && Math.Abs(t.Y - downY) < 20 : t.Phase == TouchPhase.Down; if (t.Phase == TouchPhase.Up) opened = false;
         if (newsOpen)
         {
-            if (t.Phase == TouchPhase.Move) { scroll = Math.Clamp(downScroll + downY - t.Y, 0, Math.Max(0, E.Data.News.Count * RowH - 412)); E.Redraw(); }
+            if (t.Phase == TouchPhase.Move) { news.Move(downY - t.Y, MaxNews); E.Redraw(); }
             else if (tap) { int i = (downY - 64 + scroll) / RowH; if (i >= 0 && i < E.Data.News.Count) Open(E.Data.News[i].Link); }
         }
         else if (stock is not null) { if (tap) { if (downY > 410) LoadStock(stock, Math.Clamp(downX / 160, 0, 4)); else if (downX > 700 && downY < 120) { stock = null; E.Redraw(); } } }
         else if (tap && Mkt.Contains(downX, downY)) { int i = (downY - 100) / 54; if (i >= 0 && i < Math.Min(5, E.Data.Watch.Count)) LoadStock(E.Data.Watch[i], 0); }
-        else if (tap && News.Contains(downX, downY) && E.Data.News.Count > 0) { newsOpen = opened = true; scroll = 0; E.Redraw(); }
+        else if (tap && News.Contains(downX, downY) && E.Data.News.Count > 0) { newsOpen = opened = true; news.Reset(); E.Redraw(); }
     }
     void Open(string link)
     {

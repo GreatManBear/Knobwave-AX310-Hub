@@ -1,6 +1,6 @@
-using AX310Hub.Deck;
+using Sixdeck.Deck;
 using SkiaSharp;
-namespace AX310Hub.Ui;
+namespace Sixdeck.Ui;
 
 /// Big clock with what is playing and quick timers. Opened from the header clock, and shown when the deck is left alone
 /// or the PC is locked. Then the first touch only wakes it, and a locked PC shows nothing but the time.
@@ -26,8 +26,8 @@ sealed class ClockPage(Engine e) : Page(e)
     {
         c.Clear(Draw.Bg); if (look) { PaintLook(c); return; }
         var now = DateTime.Now; bool media = !Locked && track is not null; float y = Locked ? 270 : 180;
-        c.Label(now.ToString("h:mm"), 400, y, 150, Draw.Text, true, SKTextAlign.Center);
-        c.Label(now.ToString("dddd, MMMM d") + (E.Data.Temperature is { } t ? $"   {t:0}°" : ""), 400, y + 48, 26, Draw.Dim, false, SKTextAlign.Center);
+        c.Label(Local.BigClock(now), 400, y, 150, Draw.Text, true, SKTextAlign.Center);
+        c.Label(now.ToString("dddd, MMMM d") + (E.Data.Temperature is { } t ? "   " + Local.Degrees(t) : ""), 400, y + 48, 26, Draw.Dim, false, SKTextAlign.Center);
         if (Locked) return;
         if (media)
         {
