@@ -3,23 +3,15 @@ using System.Globalization;
 using System.Net.WebSockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-namespace AX310Hub.Data;
-
-public sealed record Entity(string Id, string Name, string State, string? Area, double? Level, double? Target, double? Current, string Unit, string DeviceClass)
-{
-    public string Domain => Id[..Id.IndexOf('.')];
-    public bool Available => State is not ("unavailable" or "unknown");
-    public bool On => Domain switch { "cover" => State is "open" or "opening", "lock" => State == "unlocked", "climate" => State != "off", "media_player" => State is "playing" or "on" or "paused", "vacuum" => State == "cleaning", _ => State == "on" };
-    /// Things that open the house need a second tap.
-    public bool Sensitive => Domain is "lock" or "camera" || Domain == "cover" && DeviceClass is "garage" or "gate" or "door";
-}
+namespace Sixdeck.Data;
 
 /// Live link to Home Assistant over its WebSocket API. Home Assistant pushes changes, so nothing is polled.
 /// Connects only once an address and token are set. https://developers.home-assistant.io/docs/api/websocket
 public sealed class HomeAssistant : ISmartHome, IDisposable
 {
-    IReadOnlyList<Entity> ISmartHome.Entities => Entities; string ISmartHome.Status => Status; bool ISmartHome.Connected => Connected;
-    static readonly string[] shown = ["light", "switch", "scene", "script", "climate", "media_player", "fan", "cover", "lock", "vacuum", "input_boolean", "sensor"];
+    IReadOnlyList<Entity> ISmartHome.Entities => Entities; string ISmartHome.Status => Status; bool ISmartHome.Connected => Connected; public volatile Command? Last; Command? ISmartHome.Last => Last; int number, asked;
+    static readonly string[] shown = ["light", "switch", "scene", "script", "climate", "media_player", "fan", "cover", "lock", "alarm_control_panel", "vacuum", "lawn_mower", "humidifier", "valve", "siren", "input_boolean", "button", "input_button", "sensor", "binary_sensor", "camera"];
+    static readonly string[] guards = ["door", "window", "garage_door", "opening", "lock", "motion", "occupancy", "smoke", "gas", "carbon_monoxide", "moisture", "safety", "tamper"];
     public volatile IReadOnlyList<Entity> Entities = []; public volatile string Status = "Not set up"; public volatile bool Connected; public event Action? Changed;
     readonly ConcurrentDictionary<string, JsonObject> states = []; Dictionary<string, string> areas = [];
     readonly CancellationTokenSource cts = new(); CancellationTokenSource session = new(); ClientWebSocket? socket; readonly SemaphoreSlim sending = new(1), again = new(0); int id;
@@ -72,6 +64,7 @@ public sealed class HomeAssistant : ISmartHome, IDisposable
                     if (d["new_state"] is JsonObject n) states[eid] = n; else states.TryRemove(eid, out _); Publish(); break;
                 case "result":
                     int rid = (int?)m["id"] ?? 0; bool ok = (bool?)m["success"] == true; var list = m["result"] as JsonArray;
+                    if (rid == asked && Last is { } sent) { string why = (string?)m["error"]?["message"] ?? ""; Last = sent with { Reply = ok ? Reply.Sent : why.Contains("code", StringComparison.OrdinalIgnoreCase) ? Reply.Wrong : Reply.Failed, Note = why }; Changed?.Invoke(); }
                     if (!ok) { Log.Write("home assistant: " + m["error"]?["message"]); break; }
                     if (rid == getStates && list is not null)
                     {
@@ -100,7 +93,7 @@ public sealed class HomeAssistant : ISmartHome, IDisposable
     void Publish()
     {
         var fav = Config.Current.HomeFavourites;
-        Entities = states.Values.Select(Read).Where(e => e.Available && (e.Domain != "sensor" || e.DeviceClass is "temperature" or "humidity") || fav.Contains(e.Id))
+        Entities = states.Values.Select(Read).Where(e => e.Available && (e.Domain != "sensor" || e.DeviceClass is "temperature" or "humidity") && (e.Domain != "binary_sensor" || guards.Contains(e.DeviceClass)) || fav.Contains(e.Id))
             .OrderBy(e => fav.IndexOf(e.Id) is >= 0 and var i ? i : 9999).ThenBy(e => Array.IndexOf(shown, e.Domain)).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         Changed?.Invoke();
     }
@@ -108,29 +101,45 @@ public sealed class HomeAssistant : ISmartHome, IDisposable
     {
         string eid = (string)s["entity_id"]!; var a = s["attributes"] as JsonObject; double? N(string k) => a?[k] is JsonValue v && v.TryGetValue(out double x) ? x : null; string T(string k) => a?[k] is JsonValue v && v.TryGetValue(out string? x) ? x : "";
         double? level = N("brightness") / 255 ?? N("volume_level") ?? N("percentage") / 100 ?? N("current_position") / 100;
-        return new Entity(eid, T("friendly_name") is { Length: > 0 } n ? n : eid[(eid.IndexOf('.') + 1)..].Replace('_', ' '), (string?)s["state"] ?? "", areas.GetValueOrDefault(eid), level, N("temperature"), N("current_temperature"), T("unit_of_measurement"), T("device_class"));
+        return new Entity(eid, T("friendly_name") is { Length: > 0 } n ? n : eid[(eid.IndexOf('.') + 1)..].Replace('_', ' '), (string?)s["state"] ?? "", areas.GetValueOrDefault(eid), level, N("temperature"), N("current_temperature"), T("unit_of_measurement"), eid.StartsWith("camera.") ? "stream" : T("device_class")) { NeedsPin = a?["code_format"] is not null, White = Kinds(a?["supported_color_modes"]).Contains("color_temp"), Colour = Kinds(a?["supported_color_modes"]).Any(k => k is "hs" or "rgb" or "rgbw" or "rgbww" or "xy"), Modes = Kinds(a?["hvac_modes"]) };
+        static List<string> Kinds(JsonNode? n) => n is JsonArray l ? [.. l.Select(k => (string?)k ?? "")] : [];
     }
 
-    /// The natural action for a tile: toggle, run, open, lock...
-    public void Tap(Entity e) => Call(e.Domain switch { "scene" or "script" => "turn_on", "cover" => e.On ? "close_cover" : "open_cover", "lock" => e.On ? "lock" : "unlock", "media_player" => "media_play_pause", "vacuum" => e.On ? "return_to_base" : "start", "climate" => e.On ? "turn_off" : "turn_on", _ => "toggle" }, e);
+    /// Switches, runs, opens, locks or arms it, whatever fits.
+    public void Send(Entity e, bool want, string pin = "", bool yes = false)
+    {
+        Last = new(++number, e, want, Reply.Sending); object data = e.NeedsPin && pin != "" ? pin : "";
+        Call(e.Domain switch { "scene" or "script" => "turn_on", "button" or "input_button" => "press", "cover" => want ? "open_cover" : "close_cover", "valve" => want ? "open_valve" : "close_valve", "lock" => want ? "unlock" : "lock", "alarm_control_panel" => want ? "alarm_arm_away" : "alarm_disarm", "media_player" => "media_play_pause", "vacuum" => want ? "start" : "return_to_base", "lawn_mower" => want ? "start_mowing" : "dock", _ => want ? "turn_on" : "turn_off" }, e, true, ("code", data));
+    }
+    static readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(8), MaxResponseContentBufferSize = 8 << 20 };
+    /// A camera's current picture.
+    public static async Task<byte[]> Picture(Entity e)
+    {
+        var u = new UriBuilder(SocketAddress(Secrets.Get("ha.url"))); u.Scheme = u.Scheme == "wss" ? "https" : "http"; u.Path = u.Path.Replace("/api/websocket", "/api/camera_proxy/" + e.Id);
+        using var q = new HttpRequestMessage(HttpMethod.Get, u.Uri); q.Headers.Authorization = new("Bearer", Secrets.Get("ha.token")); using var r = await http.SendAsync(q); r.EnsureSuccessStatusCode(); return await r.Content.ReadAsByteArrayAsync();
+    }
     public void SetLevel(Entity e, double v)
     {
         v = Math.Clamp(v, 0, 1);
-        if (e.Domain == "light") Call("turn_on", e, ("brightness_pct", Math.Max(1, Math.Round(v * 100)))); else if (e.Domain == "media_player") Call("volume_set", e, ("volume_level", Math.Round(v, 2)));
-        else if (e.Domain == "fan") Call("set_percentage", e, ("percentage", Math.Round(v * 100))); else if (e.Domain == "cover") Call("set_cover_position", e, ("position", Math.Round(v * 100)));
+        if (e.Domain == "light") Call("turn_on", e, false, ("brightness_pct", Math.Max(1, Math.Round(v * 100)))); else if (e.Domain == "media_player") Call("volume_set", e, false, ("volume_level", Math.Round(v, 2)));
+        else if (e.Domain == "fan") Call("set_percentage", e, false, ("percentage", Math.Round(v * 100))); else if (e.Domain == "cover") Call("set_cover_position", e, false, ("position", Math.Round(v * 100)));
     }
-    public void SetTarget(Entity e, double t) => Call("set_temperature", e, ("temperature", t));
-    void Call(string service, Entity e, params (string, double)[] data)
+    public void Choose(Entity e, string what, object value)
     {
-        var body = new JsonObject(); foreach (var (k, v) in data) body[k] = v;
-        _ = Send(new JsonObject { ["type"] = "call_service", ["domain"] = e.Domain, ["service"] = service, ["service_data"] = body, ["target"] = new JsonObject { ["entity_id"] = e.Id } })
-            .ContinueWith(t => Log.Write("home assistant: " + t.Exception!.InnerException!.Message), TaskContinuationOptions.OnlyOnFaulted);
+        if (what == "mode") Call("set_hvac_mode", e, false, ("hvac_mode", value)); else if (what == "white") Call("turn_on", e, false, ("color_temp_kelvin", value)); else if (value is int c) Call("turn_on", e, false, ("rgb_color", new JsonArray(c >> 16 & 255, c >> 8 & 255, c & 255)));
+    }
+    public void SetTarget(Entity e, double t) => Call("set_temperature", e, false, ("temperature", t));
+    void Call(string service, Entity e, bool followed, params (string, object)[] data)
+    {
+        var body = new JsonObject(); foreach (var (k, v) in data) if (v is not "") body[k] = v as JsonNode ?? JsonValue.Create(v);
+        _ = Send(new JsonObject { ["type"] = "call_service", ["domain"] = e.Domain, ["service"] = service, ["service_data"] = body, ["target"] = new JsonObject { ["entity_id"] = e.Id } }, true, followed)
+            .ContinueWith(t => { string why = t.Exception!.InnerException!.Message; Log.Write("home assistant: " + why); if (followed && Last is { } l) { Last = l with { Reply = Reply.Failed, Note = why }; Changed?.Invoke(); } }, TaskContinuationOptions.OnlyOnFaulted);
     }
 
-    async Task<int> Send(JsonObject m, bool numbered = true)
+    async Task<int> Send(JsonObject m, bool numbered = true, bool followed = false)
     {
         await sending.WaitAsync();
-        try { int n = 0; if (numbered) m["id"] = n = ++id; if (socket is not { State: WebSocketState.Open } s) throw new Exception("not connected"); await s.SendAsync(JsonSerializer.SerializeToUtf8Bytes(m), WebSocketMessageType.Text, true, cts.Token); return n; }
+        try { int n = 0; if (numbered) m["id"] = n = ++id; if (followed) asked = n; if (socket is not { State: WebSocketState.Open } s) throw new Exception("not connected"); await s.SendAsync(JsonSerializer.SerializeToUtf8Bytes(m), WebSocketMessageType.Text, true, cts.Token); return n; }
         finally { sending.Release(); }
     }
     static async Task<JsonObject?> Receive(ClientWebSocket ws, CancellationToken ct)

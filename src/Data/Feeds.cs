@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Xml.Linq;
-namespace AX310Hub.Data;
+namespace Sixdeck.Data;
 
 public sealed record Quote(string Symbol, string Name, string Currency, double Price, double PreviousClose, float[] Trend)
 {
