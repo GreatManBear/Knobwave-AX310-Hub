@@ -1,6 +1,6 @@
-using Sixdeck.Data; using Sixdeck.Deck;
+using Knobwave.Data; using Knobwave.Deck;
 using SkiaSharp;
-namespace Sixdeck.Ui;
+namespace Knobwave.Ui;
 
 /// Everything one light, thermostat, speaker or blind can do, opened by holding its tile or tapping its dots.
 sealed class OptionsPage(Engine e)

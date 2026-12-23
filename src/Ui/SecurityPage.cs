@@ -1,6 +1,6 @@
-using Sixdeck.Data; using Sixdeck.Deck; using Sixdeck.Video;
+using Knobwave.Data; using Knobwave.Deck; using Knobwave.Video;
 using SkiaSharp;
-namespace Sixdeck.Ui;
+namespace Knobwave.Ui;
 
 /// The live cameras, with every lock, door, alarm, detector and camera light beside them. Without cameras the tiles get
 /// the whole page. Websites from the settings (a camera maker's own page) get a button of their own.

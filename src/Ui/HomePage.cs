@@ -1,6 +1,6 @@
-using Sixdeck.Data; using Sixdeck.Deck;
+using Knobwave.Data; using Knobwave.Deck;
 using SkiaSharp;
-namespace Sixdeck.Ui;
+namespace Knobwave.Ui;
 
 /// Whatever the home has, from Google Home and Home Assistant. Tap to switch, drag sideways to dim or change volume,
 /// use - and + on a thermostat. Cameras are on the Security page and are never switched off from here.
@@ -32,7 +32,7 @@ sealed class HomePage(Engine e) : Page(e)
         if (!All.Any())
         {
             c.Glyph(Icons.Home, 400, 140, 56, Draw.Accent); c.Label(status, 400, 224, 26, Draw.Text, true, SKTextAlign.Center, 740);
-            c.Wrapped(google && !E.Google.SignedOut ? "What you have in Google Home appears here in a few seconds." : "Right-click the Sixdeck tray icon to sign in to Google Home or connect Home Assistant.", 100, 270, 19, Draw.Dim, 600, 3, 27);
+            c.Wrapped(google && !E.Google.SignedOut ? "What you have in Google Home appears here in a few seconds." : "Right-click the Knobwave tray icon to sign in to Google Home or connect Home Assistant.", 100, 270, 19, Draw.Dim, 600, 3, 27);
             return;
         }
         foreach (var (r, name) in Chips()) { bool on = name == room; c.Box(r, on ? Draw.Accent : Draw.Raised, 21); c.Label(name == "" ? "All" : name, r.MidX, r.MidY + 6, 17, on ? Draw.OnAccent : Draw.Text, true, SKTextAlign.Center); }

@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
-namespace Sixdeck.Ui;
+namespace Knobwave.Ui;
 
 /// A timer good to about half a millisecond. Ordinary Windows waits come in steps of up to 15.6 ms, which makes
 /// 30 pictures a second arrive in an uneven 31/47 ms rhythm.
