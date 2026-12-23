@@ -52,12 +52,20 @@
   const all = () => { const n = {}; return [...document.querySelectorAll('ghw-device-tile')].map(read).filter(Boolean).map(d => { n[d.id] = (n[d.id] ?? 0) + 1; if (n[d.id] > 1) d.id += '#' + n[d.id]; return d; }); };
   const find = id => all().find(d => d.id === id);
 
+  // Google's question after a tap (a PIN, a yes). Every dialog gets a number: a wrong PIN brings a new one.
+  let questions = 0, dropUntil = 0, noteUntil = 0; const challenge = () => [...document.querySelectorAll('ghw-challenge-dialog')].at(-1);
+  const question = () => {
+    const q = challenge(), box = q ?? [...document.querySelectorAll('mat-dialog-container, [role=dialog]')].at(-1); if (!box) return null; box.__no ??= ++questions;
+    if (q && Date.now() < dropUntil) { q.querySelector('.dialog-actions.secondary')?.click(); return null; }
+    return { id: box.__no, kind: !q ? 'other' : q.querySelector('input') ? 'pin' : 'confirm' };
+  };
+
   let sent = '', timer = 0, cam = null;
   const send = () => {
-    timer = 0; const ask = document.querySelector('mat-dialog-container, [role=dialog]')?.innerText?.trim().slice(0, 200) ?? '';
+    timer = 0; const ask = question(), note = Date.now() < noteUntil ? document.querySelector('mat-snack-bar-container, simple-snack-bar')?.innerText.trim().split('\n')[0].slice(0, 80) ?? '' : '';
     const devices = all().map(({ tile, ...d }) => d);
     for (const d of [...devices]) if (d.kind === 'camera') { d.stream = !!cloudCam(d.name); const l = lampOf(d.name); if (l) devices.push({ id: 'light.' + d.room + '/' + d.name + ' floodlight', kind: 'light', name: 'Floodlight', room: d.room, state: d.state === 'unavailable' ? d.state : l.on ? 'on' : 'off', level: null, target: null, current: null }); }
-    const o = { devices, ask, camera: !!cam?.drawn }, s = JSON.stringify(o); if (s !== sent) { sent = s; post(o); }
+    const o = { devices, ask, note, camera: !!cam?.drawn }, s = JSON.stringify(o); if (s !== sent) { sent = s; post(o); }
   };
   const soon = () => { timer ||= setTimeout(send, 120); };
   document.addEventListener('DOMContentLoaded', () => { new MutationObserver(soon).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'aria-label', 'title'] }); soon(); });
@@ -92,7 +100,16 @@
   };
   window.__gh = {
     answer(id, status, text) { const w = waiting[id]; delete waiting[id]; if (w) status === 200 ? w.ok(text) : w.no(Error('the camera answered ' + status)); },
+    /// Answers Google's question; an empty text just agrees.
+    reply(text) {
+      const q = challenge(), i = q?.querySelector('input'); if (!q) return; if (dry) { post({ did: 'would answer the question' }); return; }
+      if (i) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, text); i.dispatchEvent(new Event('input', { bubbles: true })); }
+      setTimeout(() => q.querySelector('.dialog-actions.primary')?.click(), 60);
+    },
+    /// Takes back a question, also one that is still on its way.
+    cancel() { dropUntil = Date.now() + 8000; challenge()?.querySelector('.dialog-actions.secondary')?.click(); soon(); },
     tap(id) {
+      dropUntil = 0; noteUntil = Date.now() + 25000;
       if (id.endsWith(' floodlight')) {
         const d = all().find(x => x.kind === 'camera' && 'light.' + x.room + '/' + x.name + ' floodlight' === id), c = d && cloudCam(d.name), l = d && lampOf(d.name); if (!l) return; const on = !l.on; if (dry) { post({ did: `would turn ${id} ${on ? 'on' : 'off'}` }); return; }
         const show = v => { net.toggles[l.id].floodlight_toggle = v; soon(); }; show(on);

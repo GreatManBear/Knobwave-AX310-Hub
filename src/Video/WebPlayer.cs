@@ -5,6 +5,8 @@ namespace AX310Hub.Video;
 
 public sealed record PlayerState(string Url, string Title, bool HasVideo, bool Filled, bool Typing, double Time, double Duration, bool Paused, double Rate, bool Ad, bool Captions)
 {
+    /// Where the text field being typed in ends, from the top of the page.
+    public double TypingY { get; init; }
     public double At { get; init; } = Ui.Engine.Now;
     /// Reported about twice a second; run it forward in between.
     public double Position => Paused ? Time : Math.Min(Duration > 0 ? Duration : double.MaxValue, Time + (Ui.Engine.Now - At) * Rate);
@@ -53,7 +55,8 @@ public sealed class WebPlayer : Form
             Changed?.Invoke();
         };
         static string Script(string name) { using var r = new StreamReader(typeof(WebPlayer).Assembly.GetManifestResourceStream(name)!); return r.ReadToEnd(); }
-        await web.AddScriptToExecuteOnDocumentCreatedAsync(Script("HomeScript.js").Replace("dry = false", Environment.GetEnvironmentVariable("AX310_TEST") is null ? "dry = false" : "dry = true"));
+        await web.AddScriptToExecuteOnDocumentCreatedAsync(Script("HomeScript.js").Replace("dry = false", Environment.GetEnvironmentVariable("AX310_TEST") is null || StandIn is not null ? "dry = false" : "dry = true"));
+        if (StandIn is not null) web.SetVirtualHostNameToFolderMapping("home.google.com", StandIn, CoreWebView2HostResourceAccessKind.Allow);
         await web.AddScriptToExecuteOnDocumentCreatedAsync(Script("PlayerScript.js").Replace("auto: true", Config.Current.AutoFullscreenYouTube ? "auto: true" : "auto: false"));
         Ready = true;
         return web;
@@ -89,7 +92,7 @@ public sealed class WebPlayer : Form
     /// Real touch input, so scrolling and tapping behave like a tablet.
     public void Touch(Deck.TouchPhase phase, int x, int y) => Post(w => w.CallDevToolsProtocolMethodAsync("Input.dispatchTouchEvent",
         phase == Deck.TouchPhase.Up ? """{"type":"touchEnd","touchPoints":[]}"""
-        : $$"""{"type":"{{(phase == Deck.TouchPhase.Down ? "touchStart" : "touchMove")}}","touchPoints":[{"x":{{x}},"y":{{y}}}]}"""), false);
+        : $$"""{"type":"{{(phase == Deck.TouchPhase.Down ? "touchStart" : "touchMove")}}","touchPoints":[{"x":{{(int)(x / zoom)}},"y":{{(int)(y / zoom)}}}]}"""), false); // the page counts in its own, zoomed pixels
 
     public void Type(string text) => Post(w => w.CallDevToolsProtocolMethodAsync("Input.insertText", JsonSerializer.Serialize(new { text })), false);
     public void Press(string key, int code) => Post(async w =>
@@ -112,6 +115,7 @@ public sealed class WebPlayer : Form
     void Park() { FormBorderStyle = FormBorderStyle.None; ClientSize = new Size(800, 480); Location = Parked; }
 
     /// youtu.be, shorts and watch links become a plain watch link starting at `time`; anything else is untouched.
+    public static readonly string? StandIn = Environment.GetEnvironmentVariable("AX310_HOME");
     public static string Normalise(string url, double time)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var u)) return url;

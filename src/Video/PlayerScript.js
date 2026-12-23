@@ -20,7 +20,7 @@ html.ax-fill #masthead-container { display: none !important }
     const t = performance.now(); if (!now && t - sent < 450) return; sent = t;
     const v = video();
     window.chrome.webview.postMessage({
-      url: location.href, title: document.title.replace(/^\(\d+\) /, '').replace(/ - YouTube$/, ''), hasVideo: !!v, filled: filled(), typing: typing(document.activeElement),
+      url: location.href, title: document.title.replace(/^\(\d+\) /, '').replace(/ - YouTube$/, ''), hasVideo: !!v, filled: filled(), typing: typing(document.activeElement), typingY: typing(document.activeElement) ? document.activeElement.getBoundingClientRect().bottom * 480 / innerHeight : 0,
       time: v ? v.currentTime : 0, duration: v && isFinite(v.duration) ? v.duration : 0, paused: v ? v.paused : true, rate: v ? v.playbackRate : 1,
       ad: !!document.querySelector('.ad-showing'), captions: document.querySelector('.ytp-subtitles-button')?.getAttribute('aria-pressed') === 'true'
     });
