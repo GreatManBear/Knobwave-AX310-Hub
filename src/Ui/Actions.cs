@@ -17,7 +17,7 @@ static class Actions
         new("playpause", "Play / pause", Icons.Play), new("next", "Next track", Icons.Skip), new("previous", "Previous track", Icons.Previous), new("mutemic", "Microphone", Icons.Mic), new("mutepc", "Mute the PC", Icons.Mute), new("output", "Switch sound output", Icons.Volume),
         new("timer:5", "5 minute timer", "\uE916"), new("timer:25", "25 minute focus", "\uE916"), new("stopwatch", "Stopwatch", "\uE916"), new("clock", "Clock", "\uE917"), new("lights", "Lights", Icons.Bulb), new("coin", "Flip a coin", "\uE8EF"), new("dice", "Roll a die", "\uF158"),
         new("screenshot", "Screenshot", Icons.Snip), new("keys:Win+V", "Clipboard history", "\uE77F"), new("keys:Win+D", "Show the desktop", "\uE7F4"), new("keys:Win+.", "Emoji", "\uE76E"), new("keys:Win+Alt+R", "Record the game", "\uE7C8"), new("taskmgr.exe", "Task Manager", Icons.Gauge), new("ms-settings:", "Settings", "\uE713"),
-        new("lock", "Lock the PC", Icons.Lock), new("screensoff", "Screens off", Icons.Moon), new("chrome", "Chrome video to the deck", Icons.Tv),
+        new("lock", "Lock the PC", Icons.Lock), new("screensoff", "Screens off", Icons.Moon), new("chrome", "Watch the PC's video here", Icons.Tv),
         new("tab:mixer", "Mixer", Icons.Volume), new("tab:video", "Video", Icons.Play), new("tab:hub", "Hub", Icons.Globe), new("tab:home", "Home", Icons.Home), new("tab:security", "Security", Icons.Shield), new("tab:pc", "PC", Icons.Pc), new("tab:apps", "Apps", Icons.Apps),
     ];
     public static bool IsProgram(string what) => Kind(what) == "";

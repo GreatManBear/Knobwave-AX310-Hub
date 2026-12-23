@@ -38,7 +38,7 @@ sealed class Saver(Engine e)
     /// The one spot on the screen saver that does more than wake it.
     public static readonly SKRect Offered = new(624, 408, 776, 464);
     public bool Takes(int x, int y) => e.Offer is not null && e.TimerEnds <= 0 && Offered.Contains(x, y);
-    public static void TakeOver(SKCanvas c, SKRect r) { c.Box(r, Ui.Draw.Accent, r.Height / 2); c.Glyph(Icons.Play, r.Left + 28, r.MidY, 20, Ui.Draw.OnAccent); c.Label("Take over", r.Left + 46, r.MidY + 6, 18, Ui.Draw.OnAccent, true); }
+    public static void TakeOver(SKCanvas c, SKRect r) { c.Box(r, Ui.Draw.Accent, r.Height / 2); c.Glyph(Icons.Play, r.Left + 28, r.MidY, 20, Ui.Draw.OnAccent); c.Label("Watch here", r.Left + 46, r.MidY + 6, 18, Ui.Draw.OnAccent, true); }
     void Line(SKCanvas c, Track? track)
     {
         if (e.TimerEnds > 0) { c.Label($"Timer  {TimeSpan.FromSeconds(Math.Ceiling(e.TimerLeft)):h\\:mm\\:ss}", 400, 444, 28, Draw.Accent, true, SKTextAlign.Center); return; }

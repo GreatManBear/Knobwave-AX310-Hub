@@ -26,6 +26,8 @@ public sealed class Config
     /// Process name -> label
     public Dictionary<string, string> AppNames { get; set; } = new() { ["msedgewebview2"] = "Web player" };
     public string VideoHomePage { get; set; } = "https://www.youtube.com/";
+    /// YouTube at 480p at most: the deck shows no more, and it saves work and data.
+    public bool LimitVideoTo480 { get; set; } = true;
     public bool AutoFullscreenYouTube { get; set; } = true;
     /// Yahoo Finance symbols. TSX tickers end in .TO
     public List<Quoted> Watchlist { get; set; } =

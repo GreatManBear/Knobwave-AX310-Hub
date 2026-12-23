@@ -7,6 +7,8 @@ deck for your Windows PC. No account, no Creator Central, no driver.
 
 - **Mixer:** a slider and a knob for every app, plus microphone and master.
 - **Video:** YouTube, any website, or a window of your PC, with touch.
+  **Watch here** shows the video from your PC on the deck too, in step with it.
+  Keep it on both, only on the deck, or only on the PC.
 - **Hub:** weather, the newest headlines, and markets with pre-market and after-hours prices.
 - **Home:** whatever you have in Google Home or Home Assistant.
 - **Security:** live cameras with sound, talk and spoken replies; locks, doors, alarms and detectors.
@@ -47,7 +49,7 @@ No deck at hand? Try `app\Knobwave.exe --sim`.
 | --- | --- | --- |
 | Knobs | Turn for volume, push to mute | |
 | Top left | Mixer, next apps | Mute microphone |
-| Top right | Video | Bring over the video from Chrome |
+| Top right | Video | Watch your PC's video here |
 | Bottom left | Hub, then the next tab | Clock |
 | Bottom right | Play / pause | Next track |
 

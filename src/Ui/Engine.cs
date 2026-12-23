@@ -50,7 +50,7 @@ sealed class Engine : IDisposable
         deck.NextLight = held => show.Next(Now, held); deck.Event += e => Post(() => Handle(e));
         audio.Changed += Wake; data.Changed += Wake; web.Changed += Wake; sites.Changed += Wake; google.Changed += Wake; chrome.Changed += Wake; Pc.Changed += Wake; home.Changed += Wake; Config.Changed += Redraw; Config.Changed += () => Post(Lights); windows.Changed += () => Post(Lights);
         Microsoft.Win32.SystemEvents.SessionSwitch += OnSession;
-        chrome.PlayRequested += (url, t) => Post(() => PlayOnDeck(url, t));
+        chrome.PlayRequested += (v, share) => { if (share) _ = Share(v); else Post(() => PlayOnDeck(v.Url, v.Time)); };
         sender = new Thread(Send) { IsBackground = true, Name = "sender" }; sender.Start();
         thread = new Thread(Run) { IsBackground = true, Name = "ui" }; thread.Start();
     }
@@ -262,20 +262,33 @@ sealed class Engine : IDisposable
         Actions.Run(this, what);
     }
     static string Pressed(int button) { var g = Config.Current; return button switch { 0 => g.PressMixerButton, 1 => g.PressVideoButton, 2 => g.PressHubButton, _ => g.PressPlayButton }; }
-    public void PlayOnDeck(string url, double time) { Go(1); if (Played is { } p) p(url, time); else video.Play(url, time); }
+    public void PlayOnDeck(string url, double time, double? volume = null) { Go(1); if (Played is { } p) p(url, time, volume); else video.Play(url, time, volume); }
+    /// As loud here as it was there: the video's own volume, times the browser's in the mixer, against that of the deck's player.
+    double? Loudness(double? video, string program)
+    {
+        if (video is not { } v) return null; Channel? Of(string key) => Audio.State.Apps.FirstOrDefault(a => a.Key == key); double there = Of(program) is { } b ? b.Muted ? 0 : b.Volume : 1, here = Of("msedgewebview2")?.Volume ?? 1;
+        double x = here > .01 ? Math.Clamp(v * there / here, 0, 1) : v; Log.Write($"video: volume {v:P0} at {there:P0} there, {x:P0} at {here:P0} here"); return x;
+    }
     /// Tests look here instead of opening the video.
-    public Action<string, double>? Played;
+    public Action<string, double, double?>? Played;
     /// What a browser on the PC is playing and the deck could take over: its title, or null.
-    public readonly PcVideo Pc = new(); public string? Offer => Chrome.Now?.Title is { Length: > 0 } t ? t : Pc.Now;
-    /// Every "Take over" button, the hotkey and the held Video button: go on here with what the PC is playing. Without anything, open the copied link.
+    public readonly PcVideo Pc = new(); public string? Offer => video.Shared ? null : Chrome.Now?.Title is { Length: > 0 } t ? t : Pc.Now;
+    void Share(string url, double at, double? volume, IPcPlayer pc) { Go(1); if (Played is { } p) p(url, at, volume); else video.Share(url, at, volume, pc); }
+    /// What the Chrome button knows about, together with that browser's player.
+    async Task Share(ChromeVideo v)
+    {
+        IPcPlayer? pc = null; try { pc = await Pc.Player(v.Title); } catch (Exception e) { Log.Write("share: " + e.Message); }
+        Post(() => { double? volume = Loudness(v.Volume, "chrome"); if (pc is not null) Share(v.Url, v.Position, volume, pc); else { _ = Media.PauseChrome(); PlayOnDeck(v.Url, v.Position, volume); } });
+    }
+    /// Every "Watch here" button, the hotkey and the held Video button: show here what the PC is playing. Without anything, open the copied link.
     public void TakeOver() => Post(() =>
     {
-        if (Chrome.Now is { } n) { _ = Media.PauseChrome(); PlayOnDeck(n.Url, n.Position); return; }
+        if (video.Shared) { Go(1); return; } if (Chrome.Now is { } n) { _ = Share(n); return; }
         if (Pc.Now is not { } title) { Go(1); video.OpenCopied(); return; }
-        var windows = WindowList.Get(); Toast("Taking over…", 5); _ = Task.Run(async () =>
+        var windows = WindowList.Get(); Toast("Looking for the video…", 5); _ = Task.Run(async () =>
         {
             Found? f = null; try { f = await Finder(Pc, windows).WaitAsync(TimeSpan.FromSeconds(6)); } catch (Exception e) { Log.Write("take over: " + e.Message); }
-            Post(() => { toastAt = -10; if (f?.Url is { } url) { _ = f.Pause(); PlayOnDeck(url, f.Position); } else if (f is { Window: not 0 }) { Go(1); video.ShowWindow(f.Window); } else { PlayOnDeck("https://www.youtube.com/results?search_query=" + Uri.EscapeDataString(title), 0); Toast("Its tab is hidden: pick it here", 4); } });
+            Post(() => { toastAt = -10; if (f?.Url is { } url) Share(url, f.Position, Loudness(f.Volume, f.Program), f.Player); else if (f is { Window: not 0 }) { f.Player.Dispose(); Go(1); video.ShowWindow(f.Window); } else { f?.Player.Dispose(); PlayOnDeck("https://www.youtube.com/results?search_query=" + Uri.EscapeDataString(title), 0); Toast("Its tab is hidden: pick it here", 4); } });
         });
     });
     public SKRect OfferAt => offerAt; public nint TestWindow => Web.CaptureHandle;
@@ -315,7 +328,7 @@ sealed class Engine : IDisposable
             string time = DateTime.Now.ToString("t"); c.Label(time, 788, 36, 19, Draw.Text, true, SKTextAlign.Right); float left = 788 - Draw.Measure(time, 19, true) - 12;
             offerAt = SKRect.Empty; if (Offer is not null)
             {   // on every page: one tap brings the PC's video here
-                float room = left - tabEnds[^1] - 4, wide = room >= 126 ? 122 : 46; offerAt = new(left - wide, 8, left, 48); c.Box(offerAt, Draw.Accent, 20); c.Glyph(Icons.Play, offerAt.Left + 23, 28, 18, Draw.OnAccent); if (wide > 46) c.Label("Take over", offerAt.Left + 38, 34, 16, Draw.OnAccent, true); left -= wide + 12;
+                float room = left - tabEnds[^1] - 4, wide = room >= 138 ? 134 : 46; offerAt = new(left - wide, 8, left, 48); c.Box(offerAt, Draw.Accent, 20); c.Glyph(Icons.Play, offerAt.Left + 23, 28, 18, Draw.OnAccent); if (wide > 46) c.Label("Watch here", offerAt.Left + 38, 34, 16, Draw.OnAccent, true); left -= wide + 12;
             }
             string date = Local.Day(DateTime.Now); if (left - Draw.Measure(date, 17, false) < tabEnds[^1] + 4) date = ""; c.Label(date, left, 36, 17, Draw.Dim, false, SKTextAlign.Right); left -= Draw.Measure(date, 17, false) + 12;
             if (Data.Temperature is { } t && Local.Degrees(t) is var deg && left - Draw.Measure(deg, 17, false) > tabEnds[^1] + 4) c.Label(deg, left, 36, 17, Draw.Dim, false, SKTextAlign.Right);

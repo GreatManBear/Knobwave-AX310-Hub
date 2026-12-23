@@ -4,7 +4,7 @@ using Windows.Media.Control;
 namespace Knobwave.Video;
 
 /// A video found on the PC. Url is set for YouTube, which can go on where it was; anything else can only be shown as its window.
-public sealed record Found(string? Url, double Position, nint Window, Func<Task> Pause);
+public sealed record Found(string? Url, double Position, nint Window, IPcPlayer Player, double? Volume = null, string Program = "");
 
 /// Knows which video a browser on this PC is playing, from what Windows shows on its media controls, so it works in every browser
 /// and without the Chrome button. Windows says when something changes, nothing is polled. The address is only read when you take a video over.
@@ -43,14 +43,22 @@ public sealed class PcVideo
     public void Seen() { if (playing != "" && seen != playing) { seen = playing; Tell(); } }
     void Tell() { string? now = playing != "" && playing == seen ? playing : null; if (now == Now) return; Now = now; Changed?.Invoke(); }
 
+    PcPlayer Hand(GlobalSystemMediaTransportControlsSession s, string title) => new(s, title, app => { try { return manager!.GetSessions().Any(x => x.SourceAppUserModelId == app); } catch (COMException) { return false; } });
+    /// The player with this title, or else the one that plays.
+    public async Task<IPcPlayer?> Player(string title)
+    {
+        GlobalSystemMediaTransportControlsSession[] all; lock (gate) all = [.. held];
+        foreach (var s in all) try { if ((await s.TryGetMediaPropertiesAsync())?.Title is { Length: > 0 } t && (t.Contains(title, StringComparison.OrdinalIgnoreCase) || title.Contains(t, StringComparison.OrdinalIgnoreCase)) && title != "") return Hand(s, t); } catch (COMException) { }
+        return await Current() is { } c ? Hand(c.Session, c.Title) : null;
+    }
     /// Finds the video for good: its window, its address and how far it is. windows = the open ones.
     public async Task<Found?> Find(IReadOnlyList<PcWindow> windows)
     {
-        if (await Current() is not { } c) return null; var (s, title) = c; double at = 0;
-        try { var t = s.GetTimelineProperties(); var p = t.Position + (DateTimeOffset.Now - t.LastUpdatedTime); at = t.LastUpdatedTime.Year < 2000 || t.EndTime > TimeSpan.Zero && p > t.EndTime ? t.Position.TotalSeconds : p.TotalSeconds; } catch (COMException) { }
+        if (await Current() is not { } c) return null; var (s, title) = c; var player = Hand(s, title);
         nint h = windows.FirstOrDefault(w => w.Title.Contains(title, StringComparison.OrdinalIgnoreCase))?.Handle ?? 0; string? url = null;
         if (h != 0) try { url = AddressBar.Read(h).Select(YouTube).FirstOrDefault(u => u is not null); } catch (Exception e) when (e is COMException or InvalidCastException) { Log.Write("address: " + e.Message); }
-        return new(url, Math.Max(0, at), h, async () => { try { await s.TryPauseAsync(); } catch (COMException) { } });
+        double? volume = null; if (url is not null) try { volume = await AddressBar.Volume(h); } catch (Exception e) when (e is COMException or InvalidCastException) { Log.Write("volume: " + e.Message); }
+        return new(url, player.At, h, player, volume, WindowList.Program(h));
     }
     /// A YouTube video's address as a browser shows it, often without the https part; null for everything else.
     public static string? YouTube(string text)
@@ -60,7 +68,7 @@ public sealed class PcVideo
     }
 }
 
-/// Reads a browser's address bar the way a screen reader does.
+/// Reads a browser's address bar, and the volume of the video in it, the way a screen reader does.
 static class AddressBar
 {
     [ComImport, Guid("ff48dba4-60ef-4201-aa87-54103eef594e")] class Automation { }
@@ -81,7 +89,21 @@ static class AddressBar
     /// The text of every edit box in the window.
     public static List<string> Read(nint window)
     {
-        var a = (IAutomation)new Automation(); var all = a.ElementFromHandle(window).FindAll(4 /* descendants */, a.CreatePropertyCondition(30003 /* control type */, 50004 /* edit */)); var texts = new List<string>();
-        for (int i = 0; i < Math.Min(50, all?.Length() ?? 0); i++) if (all!.GetElement(i).GetCurrentPropertyValue(30045 /* value */) is string { Length: > 0 } s) texts.Add(s); return texts;
+        return [.. All(window, 50004 /* edit */).Select(x => x.GetCurrentPropertyValue(30045 /* value */)).OfType<string>().Where(s => s.Length > 0)];
+    }
+    static IEnumerable<IElement> All(nint window, int kind)
+    {
+        var a = (IAutomation)new Automation(); var all = a.ElementFromHandle(window).FindAll(4 /* descendants */, a.CreatePropertyCondition(30003 /* control type */, kind)); for (int i = 0; i < Math.Min(50, all?.Length() ?? 0); i++) yield return all!.GetElement(i);
+    }
+    /// 0 to 1, or null. YouTube's volume is the slider up to 100 that calls itself a percentage; the one for the position does not. The browser
+    /// describes the page only once somebody asks, so the first answer can be empty.
+    public static async Task<double?> Volume(nint window)
+    {
+        for (int i = 0; i < 6; i++)
+        {
+            foreach (var s in All(window, 50015 /* slider */)) if (s.GetCurrentPropertyValue(30050 /* most */) is 100.0 && s.GetCurrentPropertyValue(30047 /* now */) is double now && s.GetCurrentPropertyValue(30045) is string text && text.Contains('%')) return Math.Clamp(now / 100, 0, 1);
+            await Task.Delay(250);
+        }
+        return null;
     }
 }

@@ -2,7 +2,7 @@ using System.Net;
 using System.Text.Json;
 namespace Knobwave.Video;
 
-public sealed record ChromeVideo(string Url, string Title, double Time, bool Playing, double At)
+public sealed record ChromeVideo(string Url, string Title, double Time, bool Playing, double At, double? Volume = null)
 {
     public double Position => Playing ? Time + Ui.Engine.Now - At : Time;
 }
@@ -12,10 +12,10 @@ public sealed record ChromeVideo(string Url, string Title, double Time, bool Pla
 public sealed class ChromeLink : IDisposable
 {
     public const string ExtensionId = "kdepionofgdljckcgkelbghoafaofhlo"; public const int Port = 47310;
-    public event Action<string, double>? PlayRequested; public event Action? Changed;
+    public event Action<ChromeVideo, bool>? PlayRequested; public event Action? Changed;
     public volatile ChromeVideo? Now; public volatile bool Seen;
     readonly HttpListener http = new();
-    sealed record Message(string? Url, string? Title, double Time, bool Playing);
+    sealed record Message(string? Url, string? Title, double Time, bool Playing, double? Volume = null, bool Share = false);
 
     public ChromeLink()
     {
@@ -42,8 +42,8 @@ public sealed class ChromeLink : IDisposable
         bool web = Uri.TryCreate(m.Url, UriKind.Absolute, out var u) && u.Scheme is "http" or "https";
         switch (r.Url!.AbsolutePath)
         {
-            case "/play" when web: Now = null; PlayRequested?.Invoke(m.Url!, m.Time); break;
-            case "/now": Now = web ? new ChromeVideo(m.Url!, m.Title ?? "", m.Time, m.Playing, Ui.Engine.Now) : null; break;
+            case "/play" when web: PlayRequested?.Invoke(new(m.Url!, m.Title ?? "", m.Time, m.Share, Ui.Engine.Now, m.Volume), m.Share); break;
+            case "/now": Now = web ? new ChromeVideo(m.Url!, m.Title ?? "", m.Time, m.Playing, Ui.Engine.Now, m.Volume) : null; break;
             default: return 400;
         }
         Changed?.Invoke(); return 204;
