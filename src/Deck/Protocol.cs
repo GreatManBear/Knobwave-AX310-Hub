@@ -1,4 +1,4 @@
-namespace AX310Hub.Deck;
+namespace Sixdeck.Deck;
 
 /// Wire format of the AX310 control interface (07CA:1310).
 /// Protocol facts from https://github.com/christianparpart/ax310 (Apache-2.0), see NOTICE.md.

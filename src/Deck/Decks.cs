@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using HidSharp;
-namespace AX310Hub.Deck;
+namespace Sixdeck.Deck;
 
 public interface IDeck : IDisposable
 {
