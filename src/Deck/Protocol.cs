@@ -1,0 +1,136 @@
+namespace AX310Hub.Deck;
+
+/// Wire format of the AX310 control interface (07CA:1310).
+/// Protocol facts from https://github.com/christianparpart/ax310 (Apache-2.0), see NOTICE.md.
+static class Protocol
+{
+    public const int Vendor = 0x07CA, Product = 0x1310;
+    const int ChunkSize = 1025, Header = 13, Payload = ChunkSize - Header;
+
+    static byte[] Command(byte kind, byte group, byte address, byte length, params byte[] values)
+    {
+        var b = new byte[65]; // b[0] is the report id, always 0
+        b[1] = kind; b[2] = group; b[3] = address; b[4] = length;
+        values.CopyTo(b, 5);
+        return b;
+    }
+    public static byte[] Set(byte address, params byte[] values)
+    {
+        // 0x16 is known to wedge the deck until it is power cycled.
+        if (address == 0x16) throw new InvalidOperationException("refusing to write 0x16");
+        return Command(0x01, 0x10, address, (byte)values.Length, values);
+    }
+    public static byte[] Get(byte address, byte length) => Command(0x81, 0x10, address, length);
+    /// Headphone socket, line-out socket, microphone gain.
+    public static byte LevelAddress(DeckLevel l) => l switch { DeckLevel.Headphones => 0x3C, DeckLevel.LineOut => 0x3D, _ => 0x1F };
+    static byte[] Identity => Command(0x81, 0x01, 0, 0);
+    static byte[] Serial => Command(0x81, 0xA0, 0, 1);
+    static byte[] Commit { get { var b = new byte[65]; b[1] = 0xFE; b[3] = 5; b[4] = 0xB2; b[5] = 0xB7; return b; } }
+
+    /// 25..100, or 0xFF to switch the panel off.
+    public static byte[] Display(byte level) => Command(0x01, 0x0A, level, 0);
+
+    static readonly byte[] ButtonSelector = [0x3C, 0x3D, 0x3F, 0x3E]; // clockwise on the hardware
+    public static byte[] ButtonColour(int button, byte r, byte g, byte b) =>
+        Set(0xC0, 0x00, ButtonSelector[button], 0x01, r, g, b, 0x00, 0x1D, 0x1F, 0x80);
+
+    public static byte[] RingColour(byte r, byte g, byte b) => Set(0xC0, 0x01, 0xC0, 0x0A, r, g, b, 0xF8, 0x00, 0x1F, 0x80);
+    public const byte Solid = 0x34, Pulsing = 0x38, Blinking = 0x2C, Rainbow = 0x24;
+    /// The light strip. Rate runs 1 to 10 and is ignored by Solid, where the vendor sends 0xFB. Off is solid black.
+    public static byte[] Strip(byte mode, byte rate, byte r, byte g, byte b) => Set(0xE0, 0x01, mode, 0x01, 0x20, mode == Solid ? (byte)0xFB : rate, 0, 0, r, g, b);
+
+    public static IEnumerable<byte[]> LightsOff() { for (int i = 0; i < 4; i++) yield return ButtonColour(i, 0, 0, 0); yield return RingColour(0, 0, 0); yield return Strip(Solid, 0, 0, 0, 0); }
+
+    /// The vendor start-up sequence with every write that carries somebody's audio settings
+    /// (mic gain, phantom, mix levels, line-out, DSP) left out, so connecting never changes the sound.
+    public static IEnumerable<byte[]> Wake()
+    {
+        yield return Identity; yield return Commit;
+        yield return Get(0x1E, 1); yield return Get(0x20, 1); yield return Get(0x3D, 1); yield return Get(0x3C, 1);
+        yield return Get(0x22, 1); yield return Get(0x21, 1); yield return Get(0x27, 7); yield return Get(0x2E, 7);
+        yield return Get(0x35, 7); yield return Get(0x11, 1); yield return Get(0x12, 1); yield return Get(0x13, 1);
+        yield return Command(0x81, 0x0A, 0, 0);
+        yield return Serial; yield return Identity; yield return Commit;
+        yield return Command(0x01, 0x09, 0x02, 0);
+        yield return Command(0x01, 0xA0, 0x00, 4);
+        yield return Display(0xAA);
+        yield return Set(0x11, 0, 0, 0);
+        yield return Command(0x01, 0x03, 0x01, 0);
+        yield return Identity; yield return Commit;
+    }
+
+    /// Splits a JPEG into output reports.
+    public static IEnumerable<byte[]> Chunks(byte[] jpeg)
+    {
+        int count = (jpeg.Length + Payload - 1) / Payload;
+        for (int i = 0; i < count; i++)
+        {
+            int off = i * Payload, len = Math.Min(Payload, jpeg.Length - off);
+            var p = new byte[ChunkSize];
+            p[1] = (byte)i;
+            if (i == count - 1) p[2] = p[3] = 1; // end of frame
+            p[9] = (byte)len; p[10] = (byte)(len >> 8);
+            ushort sum = 0;
+            for (int k = 0; k < len; k++) { byte v = jpeg[off + k]; p[Header + k] = v; sum += v; }
+            p[11] = (byte)sum; p[12] = (byte)(sum >> 8);
+            yield return p;
+        }
+    }
+}
+
+public enum TouchPhase { Down, Move, Up }
+public abstract record DeckEvent;
+public record TouchEvent(TouchPhase Phase, int X, int Y) : DeckEvent;
+public record KnobTurned(int Knob, int Delta) : DeckEvent;
+public record KnobPushed(int Knob) : DeckEvent;
+/// 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right
+public record ButtonPressed(int Button) : DeckEvent;
+public record ButtonReleased(int Button) : DeckEvent;
+public record DeckConnected : DeckEvent;
+public record DeckSoundRead : DeckEvent;
+
+/// Turns raw 58-byte input reports into events.
+public sealed class ReportDecoder(Action<DeckEvent> emit)
+{
+    static readonly byte[] ButtonBit = [0x08, 0x04, 0x02, 0x01];
+    bool seeded, touching; int tx, ty; byte buttons, push; readonly byte[] knobs = new byte[6]; long lastTouch;
+
+    public void Reset() { Release(); seeded = false; buttons = push = 0; }
+
+    void Release() { if (touching) { touching = false; emit(new TouchEvent(TouchPhase.Up, tx, ty)); } }
+
+    /// Safety net: a held finger repeats ~11x/s, so silence means it lifted.
+    public void Tick() { if (touching && Environment.TickCount64 - lastTouch > 600) Release(); }
+
+    public void Feed(ReadOnlySpan<byte> r)
+    {
+        if (r.Length < 58 || r.IndexOfAnyExcept((byte)0) < 0) return; // idle filler
+        byte sum = 0; foreach (var b in r[..0x39]) sum += b;
+        if (sum != r[0x39]) return;
+
+        if (r[0] == 0x10)
+        {
+            int x = Math.Clamp(r[2] | r[3] << 8, 0, 799), y = Math.Clamp(r[4] | r[5] << 8, 0, 479);
+            lastTouch = Environment.TickCount64;
+            if (!touching) { touching = true; tx = x; ty = y; emit(new TouchEvent(TouchPhase.Down, x, y)); }
+            else if (x != tx || y != ty) { tx = x; ty = y; emit(new TouchEvent(TouchPhase.Move, x, y)); }
+        }
+        else
+        {
+            Release();
+            byte now = (byte)(r[0] & 0x0F);
+            for (int i = 0; i < 4; i++) if ((now & ~buttons & ButtonBit[i]) != 0) emit(new ButtonPressed(i)); else if ((buttons & ~now & ButtonBit[i]) != 0) emit(new ButtonReleased(i));
+            buttons = now;
+        }
+        if (!seeded) { seeded = true; push = r[6]; r.Slice(8, 6).CopyTo(knobs); return; }
+        for (int i = 0; i < 6; i++)
+        {
+            if ((r[6] & ~push & 1 << i) != 0) emit(new KnobPushed(i));
+            // Wrapping relative counter; it also jumps on pushes, so only count it while touched.
+            int d = (sbyte)(byte)(r[8 + i] - knobs[i]);
+            knobs[i] = r[8 + i];
+            if (d != 0 && Math.Abs(d) < 24 && (r[7] & 1 << i) != 0) emit(new KnobTurned(i, d));
+        }
+        push = r[6];
+    }
+}

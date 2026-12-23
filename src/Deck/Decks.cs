@@ -1,0 +1,198 @@
+using System.Diagnostics;
+using HidSharp;
+namespace AX310Hub.Deck;
+
+public interface IDeck : IDisposable
+{
+    event Action<DeckEvent>? Event;
+    bool Connected { get; }
+    string Status { get; }
+    void SendFrame(byte[] jpeg);
+    /// Queues a small command (lights, brightness).
+    void Send(byte[] feature);
+    /// Leaves this picture up, dimmed and with the lights off, and ignores everything else until Unrest.
+    void Rest(byte[] jpeg) { }
+    void Unrest() { }
+    /// The deck's own sockets. Null until ReadSound has been answered; a DeckSoundRead event follows.
+    DeckSound? Sound => null; void ReadSound() { }
+    void SetSound(DeckLevel level, int value) { }
+}
+public enum DeckLevel { Headphones, LineOut, MicGain }
+/// 0-20, 0-20 and 0-56.
+public sealed record DeckSound(int Headphones, int LineOut, int MicGain)
+{
+    public static int Max(DeckLevel l) => l == DeckLevel.MicGain ? 0x38 : 0x14;
+    public int this[DeckLevel l] => l switch { DeckLevel.Headphones => Headphones, DeckLevel.LineOut => LineOut, _ => MicGain };
+    public DeckSound With(DeckLevel l, int v) { v = Math.Clamp(v, 0, Max(l)); return l switch { DeckLevel.Headphones => this with { Headphones = v }, DeckLevel.LineOut => this with { LineOut = v }, _ => this with { MicGain = v } }; }
+}
+
+/// The physical deck. Reconnects by itself and stays off the bus while Creator Central runs.
+public sealed class UsbDeck : IDeck
+{
+    public event Action<DeckEvent>? Event;
+    public bool Connected { get; private set; }
+    public string Status { get; private set; } = "Starting";
+    readonly object write = new(), frame = new(); volatile bool resting; public bool KeepPicture;
+    public int Reports;
+    HidStream? stream; volatile bool stop; readonly Thread thread; readonly ReportDecoder decoder;
+
+    public static bool VendorAppRunning
+    {
+        get { var p = Process.GetProcessesByName("AVerMedia Creator Central"); foreach (var x in p) x.Dispose(); return p.Length > 0; }
+    }
+
+    public UsbDeck()
+    {
+        decoder = new(e => { if (resting) Unrest(); Event?.Invoke(e); });
+        thread = new Thread(Run) { IsBackground = true, Name = "deck" };
+        thread.Start();
+    }
+
+    void SetStatus(string s) { if (s != Status) { Status = s; Log.Write("deck: " + s); } }
+
+    void Run()
+    {
+        while (!stop)
+        {
+            try
+            {
+                if (VendorAppRunning) SetStatus("Creator Central has the deck");
+                else if (Ui.Standby.SignInClockRunning) SetStatus("Waiting for the sign-in clock to finish");
+                else if (DeviceList.Local.GetHidDevices(Protocol.Vendor, Protocol.Product).FirstOrDefault() is not { } dev) SetStatus("AX310 not plugged in");
+                else if (!dev.TryOpen(out HidStream s)) SetStatus("Could not open the AX310");
+                else using (s) Session(s);
+            }
+            catch (Exception e) { SetStatus("Disconnected"); Log.Write("deck session ended: " + e.Message); }
+            lock (write) { Connected = false; stream = null; }
+            for (int i = 0; i < 20 && !stop; i++) Thread.Sleep(100);
+        }
+    }
+
+    void Session(HidStream s)
+    {
+        s.WriteTimeout = 1000; s.ReadTimeout = 250;
+        Wake(s);
+        decoder.Reset();
+        lock (write) { stream = s; Connected = true; }
+        SetStatus("Connected");
+        Event?.Invoke(new DeckConnected());
+        var buf = new byte[65]; var silence = Stopwatch.StartNew(); var vendorCheck = Stopwatch.StartNew(); int rewakes = 0;
+        while (!stop)
+        {
+            try
+            {
+                int n = s.Read(buf, 0, buf.Length);
+                silence.Restart(); rewakes = 0; Reports++;
+                if (n >= 59) decoder.Feed(buf.AsSpan(1, 58));
+            }
+            catch (TimeoutException) { }
+            decoder.Tick(); Features(s);
+            if (vendorCheck.ElapsedMilliseconds > 5000) { vendorCheck.Restart(); if (VendorAppRunning) return; }
+            // An awake deck reports ~10x/s even when idle. Silence means it fell asleep (e.g. PC resumed).
+            if (silence.ElapsedMilliseconds > 5000)
+            {
+                if (++rewakes > 3) throw new IOException("the deck sends no reports");
+                Log.Write("deck silent, waking it");
+                Wake(s); silence.Restart(); Event?.Invoke(new DeckConnected());
+            }
+        }
+    }
+
+    void Wake(HidStream s)
+    {
+        lock (write)
+        {
+            foreach (var c in Protocol.Wake()) { s.SetFeature(c); Thread.Sleep(10); }
+            s.SetFeature(Protocol.Display((byte)Config.Current.ScreenBrightness)); Thread.Sleep(10);
+        }
+    }
+
+    public void SendFrame(byte[] jpeg)
+    {
+        lock (frame) if (!resting) Put(jpeg);
+    }
+    void Put(byte[] jpeg)
+    {
+        try { foreach (var c in Protocol.Chunks(jpeg)) lock (write) { if (stream is null) return; stream.Write(c); } }
+        catch (Exception e) { Log.Write("frame dropped: " + e.Message); Thread.Sleep(100); }
+    }
+
+    public void Rest(byte[] jpeg)
+    {
+        lock (frame)
+        {
+            if (!Connected) return; resting = KeepPicture = true; features.Clear(); Put(jpeg);
+            try { foreach (var f in Protocol.LightsOff().Append(Protocol.Display(35))) { lock (write) stream?.SetFeature(f); Thread.Sleep(12); } } catch (Exception e) { Log.Write("standby: " + e.Message); }
+        }
+        Log.Write("standby picture sent");
+    }
+    public void Unrest()
+    {
+        if (!resting) return; resting = KeepPicture = false; Send(Protocol.Display((byte)Config.Current.ScreenBrightness)); Event?.Invoke(new DeckConnected());
+    }
+
+    // Sent by the reader thread between reports, spaced out because the deck drops back-to-back colour records.
+    readonly System.Collections.Concurrent.ConcurrentQueue<byte[]> features = new();
+    public void Send(byte[] feature) { if (Connected && !resting && features.Count < 50) features.Enqueue(feature); }
+    public DeckSound? Sound { get; private set; } volatile bool wantSound; public void ReadSound() => wantSound = true;
+    public void SetSound(DeckLevel level, int value) { if (Sound is not { } s) return; Sound = s.With(level, value); Send(Protocol.Set(Protocol.LevelAddress(level), (byte)Sound[level])); }
+    void AskSound(HidStream s)
+    {
+        wantSound = false; var v = new int[3];
+        for (int i = 0; i < 3; i++)
+        {
+            byte a = Protocol.LevelAddress((DeckLevel)i); var r = new byte[65]; lock (write) { s.SetFeature(Protocol.Get(a, 1)); Thread.Sleep(12); s.GetFeature(r); }
+            if (r[1] != 0x81 || r[3] != a) { Log.Write($"deck did not answer for {(DeckLevel)i}"); return; } v[i] = r[5];
+        }
+        Sound = new DeckSound(v[0], v[1], v[2]); Event?.Invoke(new DeckSoundRead());
+    }
+    void Features(HidStream s) { if (wantSound) AskSound(s); while (features.TryDequeue(out var f)) { lock (write) s.SetFeature(f); Thread.Sleep(12); } }
+
+    public void Dispose()
+    {
+        stop = true;
+        if (!KeepPicture) try { lock (write) stream?.SetFeature(Protocol.Display(0xFF)); } catch { }
+        thread.Join(1500);
+    }
+}
+
+/// On-screen stand-in: mouse = touch, wheel over a column = knob, middle click = knob push, keys 1-4 = buttons.
+public sealed class SimDeck : IDeck
+{
+    public event Action<DeckEvent>? Event;
+    public bool Connected => true;
+    public string Status => "Simulator";
+    readonly Form form; readonly PictureBox box = new() { Dock = DockStyle.Fill };
+    public SimDeck()
+    {
+        form = new Form { Text = "AX310 simulator (keys 1-4 = buttons, wheel = knob)", ClientSize = new Size(800, 480), FormBorderStyle = FormBorderStyle.FixedSingle, MaximizeBox = false, KeyPreview = true, AutoScaleMode = AutoScaleMode.None };
+        form.Controls.Add(box);
+        box.MouseDown += (_, e) => Raise(e.Button == MouseButtons.Middle ? new KnobPushed(Math.Clamp(e.X * 6 / 800, 0, 5)) : new TouchEvent(TouchPhase.Down, e.X, e.Y));
+        box.MouseMove += (_, e) => { if (e.Button == MouseButtons.Left) Raise(new TouchEvent(TouchPhase.Move, Math.Clamp(e.X, 0, 799), Math.Clamp(e.Y, 0, 479))); };
+        box.MouseUp += (_, e) => { if (e.Button == MouseButtons.Left) Raise(new TouchEvent(TouchPhase.Up, Math.Clamp(e.X, 0, 799), Math.Clamp(e.Y, 0, 479))); };
+        form.MouseWheel += (_, e) => Raise(new KnobTurned(Math.Clamp(box.PointToClient(Cursor.Position).X * 6 / 800, 0, 5), Math.Sign(e.Delta)));
+        form.KeyDown += (_, e) => { if (e.KeyCode is >= Keys.D1 and <= Keys.D4) { Raise(new ButtonPressed(e.KeyCode - Keys.D1)); Raise(new ButtonReleased(e.KeyCode - Keys.D1)); } };
+        form.FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) Application.Exit(); };
+        form.Show();
+    }
+    public void Raise(DeckEvent e) => Event?.Invoke(e);
+    public void SendFrame(byte[] jpeg)
+    {
+        try { form.BeginInvoke(() => { var old = box.Image; using var ms = new MemoryStream(jpeg); box.Image = new Bitmap(ms); old?.Dispose(); }); } catch { }
+    }
+    public void Send(byte[] feature) { }
+    public void Dispose() { if (!form.IsDisposed) form.Dispose(); }
+}
+
+/// Headless deck used by --shots to check the pages without hardware.
+public sealed class ShotDeck : IDeck
+{
+    public event Action<DeckEvent>? Event;
+    public bool Connected => true;
+    public string Status => "Screenshots";
+    public volatile byte[]? Last; public int Frames; public DeckSound? Sound { get; private set; } = new(17, 17, 30); public void SetSound(DeckLevel l, int v) => Sound = Sound!.With(l, v);
+    public void Raise(DeckEvent e) => Event?.Invoke(e);
+    public void SendFrame(byte[] jpeg) { Last = jpeg; Interlocked.Increment(ref Frames); }
+    public void Send(byte[] feature) { }
+    public void Dispose() { }
+}
