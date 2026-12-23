@@ -21,7 +21,8 @@ Unofficial and not affiliated with AVerMedia. Use it at your own risk.
   sends the video you are watching.
 - **Hub:** weather, a market watchlist and news headlines.
 - **Home:** Google Home or Home Assistant devices.
-- **Security:** live cameras, locks and garage doors from Google Home. Unlocking or opening needs a second tap.
+- **Security:** live cameras, locks, garage doors and floodlights from Google Home. Unlocking or opening needs a second
+  tap; locks with a PIN get a number pad on the deck. PINs are never saved.
 - **PC:** processor, memory, network and graphics card (NVIDIA, AMD or Intel), power plans, lock and screens off.
 - **Lights:** colour themes, or follow Windows' Dynamic Lighting colour.
 - When the PC sleeps or shuts down, the deck keeps a quiet night picture as long as it has power.
