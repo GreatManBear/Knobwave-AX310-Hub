@@ -45,8 +45,8 @@ public sealed class Config
     public string LightStrip { get; set; } = "Wave";
     /// Wave, Page, Steady, Pulse, Music or Off
     public string ButtonLights { get; set; } = "Wave";
-    /// Wave (a rainbow turning inside each dial), Ripple, Drift, Rainbow, Steady, Pulse, Music or Off. While you turn a knob its ring shows the volume.
-    public string RingLights { get; set; } = "Wave";
+    /// Snake (crawls from knob to knob, and on through buttons and strip where those are on Wave), Wave (a rainbow turning inside each dial), Ripple, Drift, Rainbow, Steady, Pulse, Music or Off. While you turn a knob its ring shows the volume.
+    public string RingLights { get; set; } = "Snake";
     /// "#RRGGBB", or empty for the theme colour.
     public string StripColour { get; set; } = "";
     public string ButtonColour { get; set; } = "";
@@ -60,6 +60,12 @@ public sealed class Config
     public List<Ui.Tile>? Tiles { get; set; }
     /// Minutes untouched before the clock shows (never over a video). 0 = never.
     public int IdleClockMinutes { get; set; } = 15;
+    /// Dims screen and lights when neither the PC nor the deck was used for a while, and switches them off with the PC's screens
+    /// or on LumaGuard's Good night. Never over a playing video.
+    public bool RestWhenAway { get; set; } = true;
+    /// Minutes, 0 = never dim. And how far.
+    public int DimAfterMinutes { get; set; } = 5;
+    public int DimToPercent { get; set; } = 30;
     public string WhenOff { get; set; } = "picture"; // or "dark"
     /// What the four buttons do. Empty press = the usual page (or play / pause). Any action of a tile works here.
     public string PressMixerButton { get; set; } = "";
@@ -131,7 +137,7 @@ public sealed class Config
             c.LightSpeed = Math.Clamp(c.LightSpeed, 1, 10); c.LightBrightness = Math.Clamp(c.LightBrightness, 10, 100);
             c.JpegQuality = Math.Clamp(c.JpegQuality, 40, 95);
             c.VolumeStepPercent = Math.Clamp(c.VolumeStepPercent, 1, 20);
-            c.ScreenBrightness = Math.Clamp(c.ScreenBrightness, 25, 100);
+            c.ScreenBrightness = Math.Clamp(c.ScreenBrightness, 25, 100); c.DimAfterMinutes = Math.Clamp(c.DimAfterMinutes, 0, 600); c.DimToPercent = Math.Clamp(c.DimToPercent, 5, 100);
             c.QuoteRefreshSeconds = Math.Max(20, c.QuoteRefreshSeconds);
             c.NewsRefreshMinutes = Math.Max(2, c.NewsRefreshMinutes);
             // Settings added by an update get written out so they are there to edit.

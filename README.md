@@ -12,7 +12,9 @@ deck for your Windows PC. No account, no Creator Central, no driver.
 - **Security:** live cameras with sound, talk and spoken replies; locks, doors, alarms and detectors.
 - **PC:** load, temperatures, power plans.
 - **Apps:** programs, shortcuts, sounds, timers and more, on tiles you choose. The four buttons can do the same.
-- **Lights:** a rainbow turning inside every dial and along the strip, or other effects. Turn a knob and its ring shows the volume.
+- **Lights:** a rainbow snake that crawls from knob to knob, or waves and other effects. Turn a knob and its ring shows the volume.
+- **Rests when you do:** dims after 5 minutes unused and goes dark with your PC's screens. Follows Good night in
+  [LumaGuard Desktop](https://github.com/GreatManBear/lumaguard-desktop).
 
 ## Install
 

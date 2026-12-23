@@ -11,7 +11,8 @@ public interface IDeck : IDisposable
     /// Queues a small command (lights, brightness).
     void Send(byte[] feature);
     /// Asked for the next light order each time the deck has taken the last one; null when there is none. Relight asks again.
-    Func<byte[]?>? NextLight { get => null; set { } }
+    /// It is given what the deck then holds in that register, or null if the deck never took the order.
+    Func<byte[]?, byte[]?>? NextLight { get => null; set { } }
     void Relight() { }
     /// Leaves this picture up, dimmed and with the lights off, and ignores everything else until Unrest.
     void Rest(byte[] jpeg) { }
@@ -139,39 +140,41 @@ public sealed class UsbDeck : IDeck
     // Small commands have a thread of their own. Lights are asked for one by one, so what is sent is never out of date.
     readonly System.Collections.Concurrent.ConcurrentQueue<byte[]> features = new();
     public void Send(byte[] feature) { if (Connected && !resting && features.Count < 50) { features.Enqueue(feature); queued.Set(); } }
-    public Func<byte[]?>? NextLight { get; set; } public void Relight() => queued.Set();
+    public Func<byte[]?, byte[]?>? NextLight { get; set; } public void Relight() => queued.Set();
     readonly AutoResetEvent queued = new(false); readonly object ask = new(), giving = new();
     void SendFeatures()
     {
-        using var timer = new Ui.PreciseTimer(); long since = 0; int from = 0;
+        using var timer = new Ui.PreciseTimer(); long since = 0; int from = 0; byte[]? answer = null;
         while (!stop)
         {
             try
             {
-                if (Connected && !resting && (features.TryDequeue(out var f) || (f = NextLight?.Invoke()) is not null)) { if (since == 0) (since, from) = (Stopwatch.GetTimestamp(), Orders); Give(f, timer); continue; }
+                if (Connected && !resting && (features.TryDequeue(out var f) || (f = NextLight?.Invoke(answer)) is not null)) { if (since == 0) (since, from) = (Stopwatch.GetTimestamp(), Orders); var held = Give(f, timer); if (Protocol.Taken(f) >= 0) answer = held; continue; }
                 if (since != 0 && Orders - from > 90) Log.Write($"lights: {Orders - from} orders in {Stopwatch.GetElapsedTime(since).TotalSeconds:0.0} s, {Late} sent again"); since = 0;
             }
             catch (Exception e) { Log.Write("light command dropped: " + e.Message); Thread.Sleep(100); }
             queued.WaitOne();
         }
     }
-    /// Sends a command and, for lights, waits until the deck has taken it.
-    void Give(byte[] f, Ui.PreciseTimer timer)
+    /// Sends a command and, for lights, waits until the deck shows that very order as taken. It returns what the deck then holds.
+    /// An older answer must not count: the next order would replace this one, and a light would be left standing.
+    byte[]? Give(byte[] f, Ui.PreciseTimer timer)
     {
         int bit = Protocol.Taken(f); var answer = new byte[65];
         lock (giving) for (int tries = 0; tries < 3; tries++)
         {
-            lock (write) { if (stream is null) return; stream.SetFeature(f); } if (bit < 0) { timer.Wait(.012); return; }
+            lock (write) { if (stream is null) return null; stream.SetFeature(f); } if (bit < 0) { timer.Wait(.012); return null; }
             timer.Wait(.004);
             for (long start = Stopwatch.GetTimestamp(); Stopwatch.GetElapsedTime(start).TotalMilliseconds < 100; timer.Wait(.001))
                 lock (ask)
                 {
-                    lock (write) { if (stream is null) return; stream.SetFeature(Protocol.Get(f[3], 10)); }
-                    timer.Wait(.003); lock (write) { if (stream is null) return; stream.GetFeature(answer); }
-                    if (answer[1] == 0x81 && answer[3] == f[3] && (answer[5 + bit] & 0x80) == 0) { Orders++; return; }
+                    lock (write) { if (stream is null) return null; stream.SetFeature(Protocol.Get(f[3], 10)); }
+                    timer.Wait(.003); lock (write) { if (stream is null) return null; stream.GetFeature(answer); }
+                    if (answer[1] == 0x81 && answer[3] == f[3] && (answer[5 + bit] & 0x80) == 0 && (bit == 0 ? answer.AsSpan(6, 5).SequenceEqual(f.AsSpan(6, 5)) : answer.AsSpan(5, 9).SequenceEqual(f.AsSpan(5, 9)))) { Orders++; return answer[5..15]; }
                 }
             Late++;
         }
+        return null;
     }
     /// Light orders taken, and times one had to be sent again.
     public int Orders, Late;
@@ -238,6 +241,6 @@ public sealed class ShotDeck : IDeck
     public volatile byte[]? Last; public int Frames; public DeckSound? Sound { get; private set; } = new(17, 17, 30); public void SetSound(DeckLevel l, int v) => Sound = Sound!.With(l, v);
     public void Raise(DeckEvent e) => Event?.Invoke(e);
     public void SendFrame(byte[] jpeg) { Last = jpeg; Interlocked.Increment(ref Frames); }
-    public void Send(byte[] feature) { }
+    public volatile int Level; public void Send(byte[] feature) { if (feature[1] == 1 && feature[2] == 0x0A) Level = feature[3]; }
     public void Dispose() { }
 }
