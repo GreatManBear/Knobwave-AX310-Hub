@@ -1,25 +1,25 @@
 using System.Diagnostics;
-using Sixdeck.Audio; using Sixdeck.Data; using Sixdeck.Deck; using Sixdeck.Ui; using Sixdeck.Video;
+using Knobwave.Audio; using Knobwave.Data; using Knobwave.Deck; using Knobwave.Ui; using Knobwave.Video;
 using Microsoft.Win32;
-namespace Sixdeck;
+using SkiaSharp;
+namespace Knobwave;
 
 static class Program
 {
-    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", RunName = "Sixdeck";
-
     [STAThread]
     static void Main(string[] args)
     {
         Config.Init();
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("CRASH " + e.ExceptionObject);
         if (args.Contains("--sensortest")) { using var t = new Sensors(); t.Start(); for (int i = 0; i < 4; i++) { Thread.Sleep(1100); if (t.Now is { } s) Log.Write($"gpu {s.GpuName} load {s.GpuLoad:0} mhz {s.GpuMhz:0} temp {s.GpuTemp:0} watts {s.GpuWatts:0} share {s.GpuShare:0.0} memory {s.VramUsed:0.00}/{s.VramTotal:0.00}"); } return; }
+        if (args.Contains("--setup") || args.Contains("--remove")) { Setup.Command(args); return; }
         if (args.Contains("--sign-in-clock")) { Standby.SignInClock(); return; }
         bool sim = args.Contains("--sim"), shots = args.Contains("--shots");
-        using var one = new Mutex(true, sim || shots ? "Sixdeck.test" : "Sixdeck.single", out bool first);
+        using var one = new Mutex(true, sim || shots ? "Knobwave.test" : "Knobwave.single", out bool first);
         if (!first && !sim && !shots) return;
 
         if (args.Contains("--usbtest")) { UsbTest(); return; } if (args.Contains("--soundtest")) { SoundTest(); return; }
-        ApplicationConfiguration.Initialize();
+        ApplicationConfiguration.Initialize(); if (!sim && !shots) Setup.MoveOld();
         Application.ThreadException += (_, e) => Log.Write("ui thread: " + e.Exception);
         var ctx = new WindowsFormsSynchronizationContext(); SynchronizationContext.SetSynchronizationContext(ctx);
         IDeck deck = shots ? new ShotDeck() : sim ? new SimDeck() : new UsbDeck();
@@ -27,12 +27,12 @@ static class Program
         var engine = new Engine(deck, audio, data, web, chrome, home, sites, google); void Rest(string why) { if (Config.Current.WhenOff != "dark") deck.Rest(Standby.Picture(why)); }
         using var hotkey = new Hotkey(engine.SendToDeck, signOut => Rest(signOut ? "Signed out" : "PC is off"));
         SystemEvents.PowerModeChanged += (_, e) => { if (e.Mode == PowerModes.Suspend) Rest("PC is asleep"); else if (e.Mode == PowerModes.Resume) deck.Unrest(); };
-        using var tray = new NotifyIcon { Text = "Sixdeck", Icon = MakeIcon(), Visible = !shots, ContextMenuStrip = Menu(deck, web, sites, ghome, home) };
+        using var tray = new NotifyIcon { Text = "Knobwave - AX310 Hub", Icon = MakeIcon(), Visible = !shots, ContextMenuStrip = Menu(deck, web, sites, ghome, home) };
         Log.Write("started" + (sim ? " (simulator)" : ""));
         if (Environment.GetEnvironmentVariable("AX310_TEST") == "pace") _ = PaceTest(engine, web, args[^1]);
-        else if (shots) _ = Shots((ShotDeck)deck, web, sites, google, home, args[^1]);
+        else if (shots) _ = Shots((ShotDeck)deck, web, sites, google, home, data, engine, args[^1]);
         Application.Run();
-        tray.Visible = false; engine.Dispose(); Rest("Sixdeck is closed"); deck.Dispose();
+        tray.Visible = false; engine.Dispose(); Rest("Knobwave is closed"); deck.Dispose();
         Log.Write("stopped");
     }
 
@@ -73,16 +73,17 @@ static class Program
     static ContextMenuStrip Menu(IDeck deck, WebPlayer web, WebPlayer sites, WebPlayer ghome, HomeAssistant home)
     {
         var m = new ContextMenuStrip(); var status = new ToolStripMenuItem { Enabled = false };
+        SetupForm? open = null; void Buttons() { if (open is null || open.IsDisposed) open = new SetupForm(); open.Show(); open.Activate(); }
         var take = new ToolStripMenuItem("Take over from Creator Central", null, (_, _) => TakeOver());
-        var auto = new ToolStripMenuItem("Start with Windows", null, (_, _) => SetAutostart(!Autostart));
+        var auto = new ToolStripMenuItem("Start with Windows", null, (_, _) => Setup.Autostart = !Setup.Autostart); var clock = new ToolStripMenuItem("Clock on the sign-in screen", null, (_, _) => Setup.SignInClock(!Setup.HasSignInClock));
         static EventHandler Edit(string f) => (_, _) => Process.Start(new ProcessStartInfo("notepad.exe") { ArgumentList = { Path.Combine(Config.Dir, f) } });
-        m.Items.AddRange([status, take, new ToolStripSeparator(),
+        m.Items.AddRange([status, take, new ToolStripSeparator(), new ToolStripMenuItem("Buttons and apps...", null, (_, _) => Buttons()),
             new ToolStripMenuItem("Show/hide web player on desktop (sign in, type)", null, (_, _) => web.ToggleOnDesktop()), new ToolStripSeparator(),
             new ToolStripMenuItem("Connect Home Assistant...", null, (_, _) => new ConnectForm(home).Show()),
             new ToolStripMenuItem("Install the Chrome button", null, (_, _) => { Process.Start("explorer.exe", $"/select,\"{Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, Directory.Exists(Path.Combine(AppContext.BaseDirectory, "chrome-extension")) ? "." : "..", "chrome-extension", "manifest.json"))}\""); MessageBox.Show("1. In Chrome, open chrome://extensions\n2. Turn on Developer mode (top right)\n3. Click Load unpacked and pick the chrome-extension folder that just opened\n\nA deck button then appears in the YouTube player.", "Play on AX310"); }),
-            new ToolStripMenuItem("Edit settings", null, Edit("config.json")), auto, new ToolStripSeparator(), new ToolStripMenuItem("Exit", null, (_, _) => Application.Exit())]);
-        var sign = new ToolStripMenuItem("Sign in to websites"); m.Items.Insert(4, sign);
-        m.Opening += (_, _) => { sign.DropDownItems.Clear(); sign.DropDownItems.Add("Google Home", null, (_, _) => ghome.ShowOnDesktop("https://home.google.com/login")); foreach (var s in Config.Current.SecuritySites) sign.DropDownItems.Add(s.Name, null, (_, _) => sites.ShowOnDesktop(s.Url)); status.Text = "Deck: " + deck.Status; take.Visible = UsbDeck.VendorAppRunning; auto.Checked = Autostart; };
+            new ToolStripMenuItem("Edit settings", null, Edit("config.json")), new ToolStripSeparator(), auto, clock, new ToolStripSeparator(), new ToolStripMenuItem("Exit", null, (_, _) => Application.Exit())]);
+        var sign = new ToolStripMenuItem("Sign in to websites"); m.Items.Insert(5, sign);
+        m.Opening += (_, _) => { sign.DropDownItems.Clear(); sign.DropDownItems.Add("Google Home", null, (_, _) => ghome.ShowOnDesktop("https://home.google.com/login")); foreach (var s in Config.Current.SecuritySites) sign.DropDownItems.Add(s.Name, null, (_, _) => sites.ShowOnDesktop(s.Url)); status.Text = "Deck: " + deck.Status; take.Visible = UsbDeck.VendorAppRunning; auto.Checked = Setup.Autostart; clock.Checked = Setup.HasSignInClock; };
         return m;
     }
 
@@ -93,14 +94,7 @@ static class Program
         catch (System.ComponentModel.Win32Exception) { }
     }
 
-    static bool Autostart { get { using var k = Registry.CurrentUser.OpenSubKey(RunKey); return k?.GetValue(RunName) is not null; } }
-    static void SetAutostart(bool on)
-    {
-        using var k = Registry.CurrentUser.CreateSubKey(RunKey);
-        if (on) k.SetValue(RunName, $"\"{Environment.ProcessPath}\""); else k.DeleteValue(RunName, false);
-    }
-
-    static Icon MakeIcon()
+    internal static Icon MakeIcon()
     {
         using var b = new Bitmap(32, 32); using (var g = Graphics.FromImage(b))
         {
@@ -111,7 +105,7 @@ static class Program
     }
 
     /// Walks the pages headlessly and saves what the deck would show.
-    static async Task Shots(ShotDeck d, WebPlayer web, WebPlayer sites, GoogleHome google, HomeAssistant home, string dir)
+    static async Task Shots(ShotDeck d, WebPlayer web, WebPlayer sites, GoogleHome google, HomeAssistant home, HubData data, Engine engine, string dir)
     {
         Directory.CreateDirectory(dir);
         void Save(string n) { if (d.Last is { } j) File.WriteAllBytes(Path.Combine(dir, n + ".jpg"), j); }
@@ -137,7 +131,7 @@ static class Program
                 async Task Press(int b) { d.Raise(new ButtonPressed(b)); await Task.Delay(40); d.Raise(new ButtonReleased(b)); await Task.Delay(300); }
                 File.WriteAllBytes(Path.Combine(dir, "off.jpg"), Standby.Picture("PC is off")); using (var h = new HubData(signedIn: false) { Wanted = true }) { for (int i = 0; i < 40 && h.Watch.Count == 0; i++) await Task.Delay(100); File.WriteAllBytes(Path.Combine(dir, "signin.jpg"), Standby.SignIn(h)); }
                 string times = ""; int at = 0;
-                foreach (int b in new[] { 2, 2, 2, 2, 1, 0, 2, 2, 2, 2, 1, 0 })
+                foreach (int b in new[] { 2, 2, 2, 2, 2, 1, 0, 2, 2, 2, 2, 2, 1, 0 })
                 {   // press to picture, for every tab, cold and then warm
                     int f = d.Frames; var t = Stopwatch.StartNew(); d.Raise(new ButtonPressed(b)); at = b == 2 ? at < 2 ? 2 : at + 1 : b; while (t.ElapsedMilliseconds < 2000) { if (d.Frames != f) { f = d.Frames; using var i = SkiaSharp.SKBitmap.Decode(d.Last); var q = i.GetPixel(Engine.TabMids[at], 50); if (q.Red > 150) break; } await Task.Delay(1); } times += t.ElapsedMilliseconds + " "; d.Raise(new ButtonReleased(b)); await Task.Delay(120);
                 }
@@ -204,6 +198,64 @@ static class Program
                 Check("unrelated sensors are left out", State("binary_sensor.update") == "missing"); using (var i = SkiaSharp.SKBitmap.Decode(d.Last)) { var q = i.GetPixel(280, 200); Check($"camera picture {q}", Math.Abs(q.Red - Draw.Panel.Red) + Math.Abs(q.Green - Draw.Panel.Green) + Math.Abs(q.Blue - Draw.Panel.Blue) > 24); }
                 await Row(1); await Task.Delay(300); Save("3-pad"); await Pin("1111"); await Task.Delay(600); Save("4-wrong"); Check("wrong code stays locked", State("lock.back") == "locked"); await Pin("2468"); await Until(() => State("lock.back") == "unlocked", 3000); await Task.Delay(300); Save("5-open"); Check("right code unlocks", State("lock.back") == "unlocked"); await Task.Delay(2000);
                 await Row(2); await Task.Delay(150); await Row(2); await Until(() => State("lock.front") == "unlocked", 3000); Check("lock without a code", State("lock.front") == "unlocked"); return;
+            }
+            if (Environment.GetEnvironmentVariable("AX310_TEST") == "apps")
+            {   // Tiles, the lights page and the lights themselves. Only harmless actions are pressed.
+                void Check(string what, bool ok) => Log.Write($"APPTEST {(ok ? "PASS" : "FAIL")} {what}"); int no = 0; async Task Shot(string n) { await Task.Delay(250); Save($"{++no:00}-{n}"); } var g = Config.Current; (int X, int Y) At(int i) => (86 + i % 5 * 156, 126 + i / 5 * 138);
+                Check("keys", Knobwave.Ui.Keys.Parse("Ctrl+Shift+M") is [0x11, 0x10, 0x4D] && Knobwave.Ui.Keys.Parse("Win+.") is [0x5B, 0xBE] && Knobwave.Ui.Keys.Parse("F13") is [0x7C] && Knobwave.Ui.Keys.Parse("Ctrl+Banana") is null);
+                await Tap(Engine.TabMids[^1], 28); for (int i = 0; i < 80 && Config.Current.Tiles is not { Count: > 0 }; i++) await Task.Delay(100); await Task.Delay(1500); await Shot("apps"); var first = Config.Current.Tiles ?? []; Check($"first tiles: {first.Count}, {first.Count(t => t.Do.StartsWith(Shell.Folder))} programs", first.Count >= 6);
+                Config.Current.Tiles = [new("Stopwatch", "stopwatch"), new("5 minute timer", "timer:5"), new("Flip a coin", "coin"), new("Tokyo", "time:Tokyo Standard Time"), new("Mic", "mutemic"), .. first.Take(4)]; Config.Save(); await Task.Delay(600);
+                await Tap(At(0).X, At(0).Y); await Tap(At(1).X, At(1).Y); await Tap(At(2).X, At(2).Y); await Task.Delay(1300); await Shot("live"); await Tap(At(0).X, At(0).Y); await Tap(At(1).X, At(1).Y);
+                await Hold(At(1).X, At(1).Y); await Task.Delay(800); Lift(At(1).X, At(1).Y); await Shot("edit"); await Tap(300, 440); await Task.Delay(400); Check("moved right", Config.Current.Tiles![2].Do == "timer:5"); int n = Config.Current.Tiles.Count; await Tap(490, 440); await Task.Delay(400); Check("removed", Config.Current.Tiles.Count == n - 1 && Config.Current.Tiles.All(t => t.Do != "timer:5")); await Tap(690, 440);
+                n = Config.Current.Tiles.Count; await Tap(At(n).X, At(n).Y); await Task.Delay(1800); await Shot("add"); await Tap(260, 36); await Task.Delay(300); await Tap(200, 500 - 340); await Task.Delay(400); await Shot("add-actions"); Check("added an action", Config.Current.Tiles.Count == n + 1); await Tap(764, 36); await Swipe(400, 420, 400, 120); Lift(400, 120); await Shot("scrolled");
+                await Tap(700, 30); await Task.Delay(300); await Tap(520, 430); await Shot("strip"); await Tap(400, 125); await Task.Delay(300); await Tap(660, 366); await Shot("strip-pulse"); Check("effect chosen", LightShow.Known(Config.Current.LightStrip, LightShow.StripEffects) == "Pulse" && Config.Current.LightBrightness is > 65 and < 75); await Tap(256, 40); await Tap(400, 125); await Shot("buttons"); await Tap(414, 40); await Shot("knobs"); await Tap(572, 40); await Shot("screen"); await Tap(200, 360); await Shot("tuning");
+                d.Raise(new KnobTurned(0, -5)); d.Raise(new KnobTurned(1, 3)); await Task.Delay(200); Check($"knobs tune the rhythm: {Config.Current.MaxFps:0.00}", Math.Abs(Config.Current.MaxFps - 29.53) < .001); int f = d.Frames; await Task.Delay(3000); Check($"on the beat: {(d.Frames - f) / 3.0:0.0} a second", d.Frames - f is > 85 and < 92); await Tap(300, 436); await Task.Delay(200); Check("cancel puts it back", Config.Current is { MaxFps: 30, SteadyPictures: false }); await Tap(756, 40); await Task.Delay(300); await Shot("back");
+                // the lights, without a deck: a stand-in that keeps the last order for each light
+                var show = new LightShow(); var sent = new List<byte[]>(); var orders = new Dictionary<string, byte[]>(); double t0 = 0, burst = 0; g = new Config { LightStrip = "Wave", ButtonLights = "Page", RingLights = "Steady", LightSpeed = 6 };
+                static string Lamp(byte[] o) => o[3] == 0xE0 ? "strip" : o[5] == 0 ? o[6] >= 0x3C ? $"button {o[6]:X}" : $"light {o[6]}" : $"ring {o[6]}"; var fade = new Dictionary<int, (int At, bool Up, int Speed)>(); double tick = 0; // steps the fades like the deck does
+                void Deck1(byte[] o) { orders[Lamp(o)] = o; if (o[3] == 0xC0 && o[5] == 0 && (o[13] & 0x38) is 0x10 or 0x20) fade[o[6]] = (o[12], (o[11] & 0x80) != 0, o[11] & 15); }
+                void Ticks() { for (; tick < t0; tick += LightShow.Step) foreach (var k in fade.Keys.ToList()) { var (at, up, by) = fade[k]; at += up ? by : -by; if (at >= 19) (at, up) = (19, false); else if (at <= 0) (at, up) = (0, true); fade[k] = (at, up, by); } } byte[] Of(string lamp) => orders[lamp];
+                int Run(double seconds, Func<LightWish> w) { int n = 0; for (double end = t0 + seconds; t0 < end; t0 += .052) { sent.Clear(); show.Update(w() with { Time = t0 }, g, new(0xFF, 0x80, 0x10), sent.Add); n += sent.Count; burst = Math.Max(burst, sent.Count(o => o[3] == 0xC0)); foreach (var o in sent) Deck1(o); Ticks(); } return n; }
+                LightWish W(bool muted = false, float sound = 0, int page = 0, Dial?[]? dials = null) => new(page, muted, false, 0, sound, (true, null, 0, 5), null, dials); static bool Is(byte[] o, int r, int gr, int b) => o[8] == r && o[9] == gr && o[10] == b;
+                int all = Run(1, () => W()); Check($"all eleven lights are set at first ({all})", all == 11 && Of("strip")[6] == 0x24 && Of("strip")[9] == 6 && Enumerable.Range(0, 6).All(k => Is(Of($"ring {k}"), 0xFF, 0x80, 0x10) && Of($"ring {k}")[7] == 10)); Check("then silence, the strip runs by itself", Run(2, () => W()) == 0 && !show.Animated);
+                Check("page change touches two buttons", Run(.5, () => W(page: 1)) == 2); Check("muted is red", Run(.5, () => W(muted: true, page: 1)) == 1 && Of("strip")[6] == 0x34 && Of("strip")[12] == 0xFF && Of("strip")[13] == 0); g.RedWhenMuted = false; Check("unless switched off", Run(.5, () => W(muted: true, page: 1)) == 1 && Of("strip")[6] == 0x24);
+                g.RingLights = "Drift"; Run(1, () => W(page: 1)); var before = orders.ToDictionary(); int rate = Run(2, () => W(page: 1)); Check($"drift: every ring changes, {rate / 2} orders a second", Enumerable.Range(0, 6).All(k => !before[$"ring {k}"].AsSpan().SequenceEqual(Of($"ring {k}"))) && rate is > 60 and < 80); Check("never more at once than the deck takes", burst <= 3);
+                g.ButtonLights = g.RingLights = "Wave"; foreach (int speed in new[] { 3, 6, 9, 10 })
+                {   // follow the brightest light of each ring once around
+                    g.LightSpeed = speed; int n64 = Run(3, () => W(page: 1)); bool quiet1 = Run(2, () => W(page: 1)) == 0 && !show.Animated; int Lit(int ring, int k) => fade[Protocol.RingLight(ring, k)].At; int Peak(int ring) => Enumerable.Range(0, 10).MaxBy(k => Lit(ring, k) * 100 + Enumerable.Range(1, 2).Sum(j => Lit(ring, (k + j) % 10) + Lit(ring, (k + 10 - j) % 10)));
+                    var path = Enumerable.Range(0, 6).Select(_ => new List<int>()).ToArray(); for (int i = 0; i < 60; i++) { Run(.1, () => W(page: 1)); for (int k = 0; k < 6; k++) if (path[k].Count == 0 || path[k][^1] != Peak(k)) path[k].Add(Peak(k)); }
+                    var steps = path.SelectMany(x => x.Zip(x.Skip(1), (u, v) => (v - u + 10) % 10)).ToList(); bool onward = steps.Count > 40 && steps.Count(x => x is >= 1 and <= 4) >= steps.Count * .95, shape = Enumerable.Range(0, 6).All(k => Enumerable.Range(0, 10).Any(j => Lit(k, j) >= 13) && Enumerable.Range(0, 10).Any(j => Lit(k, j) <= 6));
+                    Check($"wave at speed {speed}: {n64} orders, then runs round each knob by itself ({steps.Count(x => x is >= 1 and <= 4)} of {steps.Count} steps onward)", n64 == 65 /* and one for the strip */ && quiet1 && onward && shape);
+                }
+                g.LightSpeed = 6; Run(3, () => W(page: 1)); Check("page change starts the four buttons again, nothing else", Run(1, () => W(page: 2)) == 4 && Of("button 3F")[8] > 240 && Of("button 3D")[8] < 90);
+                var dials = new Dial?[6]; dials[3] = new(.42f, false, SKColors.Lime); sent.Clear(); show.Update(W(dials: dials) with { Time = t0 }, g, SKColors.Orange, sent.Add); Check("a turned knob goes first", Lamp(sent[0]) == "ring 3"); foreach (var o in sent) Deck1(o); t0 += .052; Run(.5, () => W(dials: dials)); Check("and shows the volume: 42% is four lights", Of("ring 3")[7] == 4 && Is(Of("ring 3"), 0, 0xFF, 0));
+                dials[3] = new(0, false, SKColors.Lime); Run(.3, () => W(dials: dials)); bool none = Of("ring 3")[7] == 0; dials[3] = new(.01f, false, SKColors.Lime); Run(.3, () => W(dials: dials)); bool one = Of("ring 3")[7] == 1; dials[3] = new(1, true, SKColors.Lime); Run(.3, () => W(dials: dials)); Check("nothing at zero, one light just above, red when muted", none && one && Of("ring 3")[7] == 10 && Is(Of("ring 3"), 0xFF, 0, 0)); Check("then its ten lights join the wave again", Run(2, () => W()) == 10 && Run(1, () => W()) == 0);
+                g.RingLights = "Ripple"; g.ButtonLights = "Page"; Run(3, () => W()); Check("ripple is the same in one colour", Run(2, () => W()) == 0 && !show.Animated && Enumerable.Range(0, 60).All(k => Of($"light {k}")[13] == 0x17 && Is(Of($"light {k}"), 0xFF, 0x80, 0x10))); g.RingLights = "Steady"; Check("one order takes a ring back", Run(1, () => W()) == 6);
+                g.LightStrip = "Music"; g.ButtonLights = g.RingLights = "Off"; Run(1, () => W()); int quiet = Of("strip")[12]; Run(.2, () => W(sound: 1)); Check($"music: {quiet} to {Of("strip")[12]}", show.Listens && quiet < 40 && Of("strip")[12] > 240);
+                return;
+            }
+            if (Environment.GetEnvironmentVariable("AX310_TEST") == "markets")
+            {   // Trading hours and headline ages with made-up days, then the real pages.
+                void Check(string what, bool ok) => Log.Write($"MARKETTEST {(ok ? "PASS" : "FAIL")} {what}"); int no = 0; async Task Shot(string n) { await Task.Delay(300); Save($"{++no:00}-{n}"); }
+                var now = DateTimeOffset.Now; long T(double hours) => now.AddHours(hours).ToUnixTimeSeconds();
+                Quote Made(string name, double opened, string kind = "EQUITY", bool ext = true, double trade = double.NaN, double drift = 1)
+                {   // a stock whose trading day began this many hours ago; lines end now
+                    double[] edge = [opened - 5.5, opened, opened + 6.5, opened + 10.5]; bool shift = opened > 0; var lines = new List<string>(); var times = new List<long>(); bool pre0 = shift && opened < 5.5; double back = shift && !pre0 ? -24 : 0; var r = new Random(name.Length); double v = 100;
+                    for (double h = edge[ext ? 0 : 1] + back; h < Math.Min(0, edge[ext ? 3 : 2] + back); h += 1 / 12.0) { v += (r.NextDouble() - .5) * .5 + drift * .004; times.Add(T(h)); lines.Add(v.ToString(System.Globalization.CultureInfo.InvariantCulture)); }
+                    string Part(double a, double b) => $"{{\"start\":{T(a)},\"end\":{T(b)}}}"; string three = $"\"pre\":{Part(edge[0], edge[1])},\"regular\":{Part(edge[1], edge[2])},\"post\":{Part(edge[2], edge[3])}", old = $"\"pre\":[[{Part(edge[0] + back, edge[1] + back)}]],\"regular\":[[{Part(edge[1] + back, edge[2] + back)}]],\"post\":[[{Part(edge[2] + back, edge[3] + back)}]]";
+                    double last = double.IsNaN(trade) ? Math.Min(0, edge[2] + back) : trade; int at = Math.Max(0, times.FindLastIndex(t => t <= T(last) && t < T(edge[2] + back)));
+                    return Quote.Parse($"{{\"chart\":{{\"result\":[{{\"meta\":{{\"currency\":\"USD\",\"instrumentType\":\"{kind}\",\"hasPrePostMarketData\":{(ext ? "true" : "false")},\"regularMarketPrice\":{(pre0 ? "100" : lines[at])},\"regularMarketTime\":{T(last)},\"previousClose\":100,\"priceHint\":2,\"regularMarketDayLow\":98,\"regularMarketDayHigh\":103,\"fiftyTwoWeekLow\":60,\"fiftyTwoWeekHigh\":140,\"currentTradingPeriod\":{{{three}}},\"tradingPeriods\":{{{old}}}}},\"timestamp\":[{string.Join(',', times)}],\"indicators\":{{\"quote\":[{{\"close\":[null,{string.Join(',', lines.Skip(1))}]}}]}}}}]}}}}", name, name, now);
+                }
+                Quote open = Made("Trading", -3), after = Made("Evening", -8, drift: -1), pre = Made("Morning", 1.5), shut = Made("Night", 9), holiday = Made("Holiday", -3, trade: -27), index = Made("Index", -8, "INDEX", false), coin = Made("Coin", -3, "CRYPTOCURRENCY", false);
+                Check("open", open.Phase(now) == Trading.Open && open.Extended is null && open.Words(now).StartsWith("Open until")); Check("after hours has its own price", after.Phase(now) == Trading.After && after.Extended is not null && after.ExtendedPart == Trading.After && after.Price != after.Extended);
+                Check("before the opening", pre.Phase(now) == Trading.Pre && pre.ExtendedPart == Trading.Pre && pre.Price == 100 && pre.ExtendedPercent != 0 && pre.Words(now).StartsWith("Pre-market, opens")); Check("closed at night, still shows the last day: " + shut.Words(now), shut.Phase(now) == Trading.Closed && shut.Words(now).StartsWith("Closed, opens") && shut.Line.Any(p => p.Part == Trading.Open));
+                Check("a holiday is closed", holiday.Phase(now) == Trading.Closed); Check("an index has no after hours", index.Phase(now) == Trading.Closed && index.Extended is null); Check("coins never close", coin.Phase(now) == Trading.Always); Check("and it closes by itself while the page is open", open.Phase(now.AddHours(4)) == Trading.After && open.Phase(now.AddHours(8)) == Trading.Closed);
+                string Item(string t, double hours) => $"<item><title>{t} - Paper</title><link>https://www.example.co.uk/a</link><source>Paper</source><pubDate>{now.AddHours(-hours).ToUniversalTime():r}</pubDate></item>"; var feed = News.Parse(System.Xml.Linq.XDocument.Parse("<rss><channel>" + Item("Pinned for years", 13963) + Item("Old", 60) + Item("B", 3) + Item("A", .2) + Item("A", 5) + Item("C", 9) + Item("D", 20) + Item("E", 30) + "<item><title>No date</title></item></channel></rss>"), Topic.Top);
+                Check("headlines: newest first, once, nothing old", string.Join("", News.Fresh(feed, now).Select(h => h.Title)) == "ABCDE" && feed[0].Source == "Paper"); Check("old ones only when there is nothing else", News.Fresh(feed.Where(h => h.Title is "Old" or "Pinned for years"), now) is [{ Title: "Old" }]);
+                async Task Hub() { d.Raise(new ButtonPressed(2)); await Task.Delay(40); d.Raise(new ButtonReleased(2)); await Task.Delay(40); } await Hub(); for (int i = 0; i < 100 && (data.Watch.Count == 0 || data.News.Count == 0); i++) await Task.Delay(100); await Shot("hub");
+                foreach (var q in data.Quotes) Log.Write($"  {q.Name}: {q.Text(q.Price)} {q.ChangePercent:0.00}% {q.Words(now)}, {q.Line.Length} points, last trade {(now.ToUnixTimeSeconds() - q.LastTrade) / 60} min ago, outside {q.Extended}"); foreach (var h in data.News.Take(6)) Log.Write($"  {NewsView.Ago(h.Published)} {h.Source} [{h.Topic}] {h.Title}"); Check($"{data.News.Count} real headlines, oldest {(now - data.News.Min(h => h.Published)).TotalHours:0} h, newest {(now - data.News[0].Published).TotalMinutes:0} min", data.News.Count > 20 && data.News.All(h => now - h.Published < TimeSpan.FromHours(37)));
+                await Tap(400, 115); await Shot("stock"); await Hold(300, 260); await Shot("finger"); Lift(300, 260); foreach (var (x, n) in new[] { (240, "week"), (400, "month"), (560, "year"), (710, "years") }) { await Tap(x, 440); await Task.Delay(1200); await Shot(n); } await Tap(768, 84); await Tap(140, 120); await Shot("dollar"); await Tap(768, 84); await Tap(400, 430); await Shot("news"); await Tap(280, 84); await Shot("news-markets"); await Tap(450, 84); await Shot("news-stocks"); await Tap(756, 84);
+                foreach (var (n, set) in new (string, Quote[])[] { ("evening", [after, index, coin, holiday]), ("morning", [pre, index, coin]), ("night", [shut, index, coin]) }) { data.Watch = set; engine.Redraw(); await Shot(n); await Tap(400, 115); await Shot(n + "-stock"); await Tap(768, 84); } return;
             }
             if (Environment.GetEnvironmentVariable("AX310_TEST") == "link") { web.Mute(); for (int i = 0; i < 25; i++) { await Task.Delay(1000); if (web.State is not null) break; } await Task.Delay(6000); Save("link"); File.WriteAllText(Path.Combine(dir, "link.txt"), $"{web.State}"); return; }
             await Task.Delay(1200); Save("1-mixer"); await Swipe(700, 250, 480, 250); Save("2-mid-swipe"); Lift(480, 250); await Task.Delay(700); Save("3-after-swipe");

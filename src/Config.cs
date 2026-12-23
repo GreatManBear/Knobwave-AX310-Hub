@@ -1,17 +1,20 @@
 using System.Text.Json;
-namespace Sixdeck;
+namespace Knobwave;
 
-/// User settings, stored as JSON in %APPDATA%\Sixdeck and reloaded when the files change.
+/// User settings, stored as JSON in %APPDATA%\Knobwave and reloaded when the files change.
 public sealed class Config
 {
     public int VolumeStepPercent { get; set; } = 2;
-    public int MaxFps { get; set; } = 30;
+    /// Pictures a second. Set by eye under Lights > Screen > Picture timing.
+    public double MaxFps { get; set; } = 30;
+    /// Keep every picture on that exact beat.
+    public bool SteadyPictures { get; set; } = false;
     public int JpegQuality { get; set; } = 90;
     /// 25..100
     public int ScreenBrightness { get; set; } = 100;
     /// mixer | video | hub | home | security | pc
     public string StartPage { get; set; } = "mixer";
-    /// Tabs you do not use: "home", "security", "pc". Read when the app starts.
+    /// Tabs you do not use: "home", "security", "pc", "apps". Read when the app starts.
     public List<string> HiddenTabs { get; set; } = [];
     /// auto, google, homeassistant or both.
     public string SmartHome { get; set; } = "auto";
@@ -31,15 +34,38 @@ public sealed class Config
     public List<string> Replies { get; set; } = ["We'll be right there.", "Please leave it at the door.", "Sorry, we can't come to the door right now."];
     /// Websites with a button on the Security page: [{ "name": "...", "url": "https://..." }]
     public List<Ui.Site> SecuritySites { get; set; } = [];
-    public List<string> NewsFeeds { get; set; } = ["https://feeds.bbci.co.uk/news/world/rss.xml"];
+    /// RSS or Atom addresses. google:top and google:business are Google News for this PC's region.
+    public List<string> NewsFeeds { get; set; } = ["google:top"];
+    public List<string> MarketFeeds { get; set; } = ["google:business", "https://www.cnbc.com/id/100003114/device/rss/rss.html", "https://feeds.content.dowjones.io/public/rss/mw_bulletins"];
+    /// Also headlines about the watchlist.
+    public bool StockNews { get; set; } = true;
     /// Amber, Coral, Mint, Ice, Violet or Paper. Also colours the buttons, knob rings and light strip.
     public string Theme { get; set; } = "Amber";
-    /// Colour, Pulse, Rainbow, Off or Leave as is.
-    public string LightStrip { get; set; } = "Colour";
+    /// Wave, Steady, Pulse, Blink, Rainbow pulse, Rainbow blink, Music, Windows, Off or Leave as is.
+    public string LightStrip { get; set; } = "Wave";
+    /// Wave, Page, Steady, Pulse, Music or Off
+    public string ButtonLights { get; set; } = "Wave";
+    /// Wave, Ripple, Drift, Rainbow, Steady, Pulse, Music or Off. While you turn a knob its ring shows the volume.
+    public string RingLights { get; set; } = "Wave";
+    /// "#RRGGBB", or empty for the theme colour.
+    public string StripColour { get; set; } = "";
+    public string ButtonColour { get; set; } = "";
+    public string RingColour { get; set; } = "";
+    /// 1..10
+    public int LightSpeed { get; set; } = 5;
+    /// 10..100
+    public int LightBrightness { get; set; } = 100;
+    public bool RedWhenMuted { get; set; } = true;
+    /// The Apps tab: [{ "name": "...", "do": "..." }]. See Buttons and apps on the tray menu.
+    public List<Ui.Tile>? Tiles { get; set; }
     /// Minutes untouched before the clock shows (never over a video). 0 = never.
     public int IdleClockMinutes { get; set; } = 15;
-    /// Held for half a second: mutemic, chrome, lock, next, previous, screensoff, clock, or a program/link to open.
     public string WhenOff { get; set; } = "picture"; // or "dark"
+    /// What the four buttons do. Empty press = the usual page (or play / pause). Any action of a tile works here.
+    public string PressMixerButton { get; set; } = "";
+    public string PressVideoButton { get; set; } = "";
+    public string PressHubButton { get; set; } = "";
+    public string PressPlayButton { get; set; } = "";
     public string HoldMixerButton { get; set; } = "mutemic";
     public string HoldVideoButton { get; set; } = "chrome";
     public string HoldHubButton { get; set; } = "clock";
@@ -51,11 +77,11 @@ public sealed class Config
     /// For the temperature beside the clock, e.g. "London". Empty = off.
     public string City { get; set; } = "";
     public int QuoteRefreshSeconds { get; set; } = 60;
-    public int NewsRefreshMinutes { get; set; } = 10;
+    public int NewsRefreshMinutes { get; set; } = 5;
 
     public record Quoted(string Symbol, string Name);
 
-    public static readonly string Dir = Environment.GetEnvironmentVariable("AX310_DIR") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Sixdeck");
+    public static readonly string Dir = Environment.GetEnvironmentVariable("AX310_DIR") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Knobwave");
     public static readonly string FilePath = Path.Combine(Dir, "config.json");
     public static readonly JsonSerializerOptions Json = new()
     {
@@ -68,15 +94,16 @@ public sealed class Config
     static FileSystemWatcher? watcher;
     public static event Action? Changed;
 
-    /// The app was called AX310 Hub at first: bring its settings and sign-ins along.
+    /// The app was called AX310 Hub and then Sixdeck: bring its settings and sign-ins along, newest first.
     static void MoveOld()
     {
         if (Environment.GetEnvironmentVariable("AX310_DIR") is not null) return;
-        foreach (var (root, item) in new[] { (Environment.SpecialFolder.ApplicationData, ""), (Environment.SpecialFolder.LocalApplicationData, "WebView2") })
-        {
-            string old = Path.Combine(Environment.GetFolderPath(root), "AX310" + "Hub", item), now = Path.Combine(Environment.GetFolderPath(root), "Sixdeck", item);
-            try { if (Directory.Exists(old) && !Directory.Exists(now)) { if (item != "") Directory.CreateDirectory(Path.GetDirectoryName(now)!); Directory.Move(old.TrimEnd('\\'), now.TrimEnd('\\')); } } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Directory.CreateDirectory(Dir); Log.Write("old settings not moved: " + e.Message); }
-        }
+        foreach (var name in new[] { "Six" + "deck", "AX310" + "Hub" })
+            foreach (var (root, item) in new[] { (Environment.SpecialFolder.ApplicationData, ""), (Environment.SpecialFolder.LocalApplicationData, "WebView2") })
+            {
+                string old = Path.Combine(Environment.GetFolderPath(root), name, item).TrimEnd('\\'), now = Path.Combine(Environment.GetFolderPath(root), "Knobwave", item).TrimEnd('\\');
+                try { if (Directory.Exists(old) && !Directory.Exists(now)) { if (item != "") Directory.CreateDirectory(Path.GetDirectoryName(now)!); Directory.Move(old, now); } } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Directory.CreateDirectory(Dir); Log.Write("old settings not moved: " + e.Message); }
+            }
     }
 
     public static void Init()
@@ -90,23 +117,27 @@ public sealed class Config
         watcher.Renamed += (_, _) => { Thread.Sleep(200); Load(); };
     }
 
-    public static void Save() { try { File.WriteAllText(FilePath, JsonSerializer.Serialize(Current, Json)); } catch (Exception e) { Log.Write("config.json not saved: " + e.Message); } }
+    static volatile string written = "";
+    public static void Save() { try { string s = JsonSerializer.Serialize(Current, Json); written = s; File.WriteAllText(FilePath, s); } catch (Exception e) { Log.Write("config.json not saved: " + e.Message); } }
 
     static void Load()
     {
         try
         {
-            var c = JsonSerializer.Deserialize<Config>(File.ReadAllText(FilePath), Json);
+            string text = File.ReadAllText(FilePath); if (text == written) { Changed?.Invoke(); return; } // our own save: a finger may already be changing the next thing
+            var c = JsonSerializer.Deserialize<Config>(text, Json);
             if (c is null) return;
             c.MaxFps = Math.Clamp(c.MaxFps, 5, 60);
+            c.LightSpeed = Math.Clamp(c.LightSpeed, 1, 10); c.LightBrightness = Math.Clamp(c.LightBrightness, 10, 100);
             c.JpegQuality = Math.Clamp(c.JpegQuality, 40, 95);
             c.VolumeStepPercent = Math.Clamp(c.VolumeStepPercent, 1, 20);
             c.ScreenBrightness = Math.Clamp(c.ScreenBrightness, 25, 100);
             c.QuoteRefreshSeconds = Math.Max(20, c.QuoteRefreshSeconds);
             c.NewsRefreshMinutes = Math.Max(2, c.NewsRefreshMinutes);
             // Settings added by an update get written out so they are there to edit.
-            if (!File.ReadAllText(FilePath).Contains("\"smartHome\"")) File.WriteAllText(FilePath, JsonSerializer.Serialize(c, Json));
-            Current = c; Changed?.Invoke();
+            if (!text.Contains("\"marketFeeds\"")) { if (c.NewsFeeds is ["https://www.cbc.ca/webfeed/rss/rss-topstories"] or ["https://feeds.bbci.co.uk/news/world/rss.xml"]) c.NewsFeeds = new Config().NewsFeeds; if (c.NewsRefreshMinutes == 10) c.NewsRefreshMinutes = 5; } // the old single feed
+            if (!text.Contains("\"marketFeeds\"")) File.WriteAllText(FilePath, JsonSerializer.Serialize(c, Json));
+            written = ""; Current = c; Changed?.Invoke();
         }
         catch (Exception e) { Log.Write("config.json not loaded, keeping previous settings: " + e.Message); }
     }
