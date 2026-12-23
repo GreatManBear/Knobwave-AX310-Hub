@@ -1,9 +1,14 @@
 name: build
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  release:
+    types: [published]
 permissions:
   contents: read
 jobs:
   build:
+    if: github.event_name != 'release'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -11,3 +16,19 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - run: dotnet publish src -c Release -o app
+  # Builds the ready-made download from the released source and attaches it.
+  download:
+    if: github.event_name == 'release'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet publish src -c Release --self-contained true -p:DebugType=none -o Sixdeck
+      - run: Copy-Item LICENSE, NOTICE.md Sixdeck; Copy-Item chrome-extension Sixdeck/chrome-extension -Recurse; Compress-Archive Sixdeck Sixdeck-win-x64.zip
+      - run: gh release upload $env:GITHUB_REF_NAME Sixdeck-win-x64.zip --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
