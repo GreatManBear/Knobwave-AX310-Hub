@@ -18,6 +18,9 @@ public static class WindowList
     [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(nint h, int a, out int v, int n);
     static readonly Dictionary<string, SKImage?> icons = [];
 
+    /// "chrome" for a window of chrome.exe.
+    public static string Program(nint h) { GetWindowThreadProcessId(h, out int pid); return Path.GetFileNameWithoutExtension(Audio.Native.ProcessPath(pid) ?? "").ToLowerInvariant(); }
+
     /// Alt-Tab style windows, front to back.
     public static List<PcWindow> Get()
     {

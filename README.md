@@ -7,13 +7,17 @@ deck for your Windows PC. No account, no Creator Central, no driver.
 
 - **Mixer:** a slider and a knob for every app, plus microphone and master.
 - **Video:** YouTube, any website, or a window of your PC, with touch.
+  **Watch here** shows the video from your PC on the deck too, in step with it.
+  Keep it on both, only on the deck, or only on the PC.
 - **Hub:** weather, the newest headlines, and markets with pre-market and after-hours prices.
 - **Home:** whatever you have in Google Home or Home Assistant.
 - **Security:** live cameras with sound, talk and spoken replies; locks, doors, alarms and detectors.
 - **PC:** load, temperatures, power plans.
 - **Apps:** programs, shortcuts, sounds, timers and more, on tiles you choose. The four buttons can do the same.
 - **Lights:** a rainbow snake that crawls from knob to knob, or waves and other effects. Turn a knob and its ring shows the volume.
-- **Rests when you do:** dims after 5 minutes unused and goes dark with your PC's screens. Follows Good night in
+- **Screen saver:** time, weather, markets and headlines after a minute without a touch, or with a tap on the time.
+- **Rests when you do:** dims after 5 minutes without PC or deck, never over a video, and goes dark with your PC's screens.
+  Follows Good night in
   [LumaGuard Desktop](https://github.com/GreatManBear/lumaguard-desktop).
 
 ## Install
@@ -46,7 +50,7 @@ No deck at hand? Try `app\Knobwave.exe --sim`.
 | --- | --- | --- |
 | Knobs | Turn for volume, push to mute | |
 | Top left | Mixer, next apps | Mute microphone |
-| Top right | Video | Bring over the video from Chrome |
+| Top right | Video | Watch your PC's video here |
 | Bottom left | Hub, then the next tab | Clock |
 | Bottom right | Play / pause | Next track |
 
@@ -56,6 +60,8 @@ No deck at hand? Try `app\Knobwave.exe --sim`.
   browser. A change by Google can break it.
 - A lock shows as unlocked only when the lock itself reports it. PINs are never saved.
 - Nothing is collected. Knobwave only talks to the services you use.
+- Weather is for where your PC is, if Windows allows it: rounded to about 10 km and sent only to Open-Meteo. Or set `city` in
+  `config.json`; `"off"` turns it off.
 - Early days: built and tested with one deck on one PC.
 
 MIT licence. Protocol work by Christian Parpart, see [NOTICE.md](NOTICE.md). Not affiliated with AVerMedia.

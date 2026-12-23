@@ -80,19 +80,19 @@ static class Protocol
         yield return Identity; yield return Commit;
     }
 
-    /// Splits a JPEG into output reports.
+    /// Splits a JPEG into output reports. It is one buffer filled again each time: write it before taking the next.
     public static IEnumerable<byte[]> Chunks(byte[] jpeg)
     {
-        int count = (jpeg.Length + Payload - 1) / Payload;
+        int count = (jpeg.Length + Payload - 1) / Payload; var p = new byte[ChunkSize];
         for (int i = 0; i < count; i++)
         {
             int off = i * Payload, len = Math.Min(Payload, jpeg.Length - off);
-            var p = new byte[ChunkSize];
             p[1] = (byte)i;
             if (i == count - 1) p[2] = p[3] = 1; // end of frame
             p[9] = (byte)len; p[10] = (byte)(len >> 8);
             ushort sum = 0;
             for (int k = 0; k < len; k++) { byte v = jpeg[off + k]; p[Header + k] = v; sum += v; }
+            p.AsSpan(Header + len).Clear();
             p[11] = (byte)sum; p[12] = (byte)(sum >> 8);
             yield return p;
         }

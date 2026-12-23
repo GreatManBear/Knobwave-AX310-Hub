@@ -39,7 +39,7 @@ sealed class SiteView(Engine e, WebPlayer web, bool pauses = true)
         if (typing) keys.Paint(c, "Enter"); else if (overlay) { c.DrawRect(0, 388, 800, 92, Draw.Fill(new SKColor(0x12, 0x14, 0x17, 0xEC))); VideoPage.Row(c, Buttons); }
         VideoPage.PaintCorner(c);
     }
-    (string, string, Action)[] Buttons => [(Icons.Back, "Back", Web.GoBack), (Icons.Refresh, "Reload", () => { if (site!.Url == "") Web.Eval("location.reload()"); else Web.Open(site.Url); }), (Icons.Full, "Fill", () => Web.Call($"fill({(Web.State is { Filled: true } ? "false" : "true")})")), (Icons.Pc, "Use on PC", Web.ToggleOnDesktop), (Icons.Close, "Close", Close)];
+    (string, string, Action)[] Buttons => [(Icons.Back, "Back", Web.GoBack), (Icons.Refresh, "Reload", () => { if (site!.Url == "") Web.Eval("location.reload()"); else Web.Open(site.Url); }), (Icons.Full, "Fill", () => Web.Call($"fill({(Web.State is { Filled: true } ? "false" : "true")})")), (Icons.Pc, "Use on PC", () => { Web.ToggleOnDesktop(); Close(); }), (Icons.Close, "Close", Close)];
 
     public void Touch(TouchEvent t)
     {

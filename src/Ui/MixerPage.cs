@@ -18,7 +18,7 @@ sealed class MixerPage(Engine e) : Page(e)
     int MaxFirst => Math.Max(0, E.Audio.State.Apps.Count - 4);
     public override void Enter() { E.Audio.Fast = true; last = null; picker = null; }
     public override void Leave() => E.Audio.Fast = false;
-    bool falling, metersMoved; double metersDrawn; const double MeterGap = .08; // meters alone redraw at 12 a second, touch at full speed
+    bool falling, metersMoved; double metersDrawn; const double MeterGap = .1; // meters alone redraw at 10 a second, touch at full speed
     public override int WaitMs => animating ? 25 : falling || metersMoved ? 80 : 60000; // otherwise woken by the audio service
 
     public override bool Tick()

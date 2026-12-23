@@ -6,7 +6,7 @@ namespace Knobwave.Video;
 public sealed record PlayerState(string Url, string Title, bool HasVideo, bool Filled, bool Typing, double Time, double Duration, bool Paused, double Rate, bool Ad, bool Captions)
 {
     /// Where the text field being typed in ends, from the top of the page.
-    public double TypingY { get; init; }
+    public double TypingY { get; init; } public string Quality { get; init; } = ""; public double Volume { get; init; } = -1;
     public double At { get; init; } = Ui.Engine.Now;
     /// Reported about twice a second; run it forward in between.
     public double Position => Paused ? Time : Math.Min(Duration > 0 ? Duration : double.MaxValue, Time + (Ui.Engine.Now - At) * Rate);
@@ -17,7 +17,8 @@ public sealed record PlayerState(string Url, string Title, bool HasVideo, bool F
 public sealed class WebPlayer : Form
 {
     static readonly Point Parked = new(-20000, -20000);
-    readonly SynchronizationContext ui; Task<CoreWebView2>? init; CoreWebView2Controller? controller; bool muted; readonly double zoom;
+    readonly SynchronizationContext ui; Task<CoreWebView2>? init; CoreWebView2Controller? controller; bool muted = Silent; readonly double zoom; /// Tests must not be heard.
+    public static bool Silent;
     public nint CaptureHandle { get; private set; }
     public volatile bool Ready; public volatile string? Error; public volatile PlayerState? State;
     public double AllowMicUntil; public event Action? Changed; public event Action<System.Text.Json.Nodes.JsonNode>? Home;
@@ -41,9 +42,9 @@ public sealed class WebPlayer : Form
     async Task<CoreWebView2> Start()
     {
         Show(); CaptureHandle = Handle;
-        // Keep rendering although no monitor shows the window; keep video out of overlays the capture handles poorly.
-        var opt = new CoreWebView2EnvironmentOptions("--disable-features=CalculateNativeWinOcclusion --disable-direct-composition-video-overlays --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --autoplay-policy=no-user-gesture-required" + (StandIn is null ? "" : " --use-fake-device-for-media-stream"));
-        var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Knobwave", Environment.GetEnvironmentVariable("AX310_TEST") is null or "google" ? "WebView2" : "WebView2-test"), opt);
+        // Keep rendering although no monitor shows the window; keep video out of overlays, and RTX Video HDR and upscaling off: wasted on 480 lines.
+        var opt = new CoreWebView2EnvironmentOptions("--disable-features=CalculateNativeWinOcclusion --disable_direct_composition_video_overlays --disable_vp_auto_hdr --disable_vp_super_resolution --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --autoplay-policy=no-user-gesture-required" + (StandIn is null ? "" : " --use-fake-device-for-media-stream"));
+        var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Knobwave", Environment.GetEnvironmentVariable("AX310_TEST") is null or "google" ? "WebView2" : "WebView2-test-" + Path.GetFileName(Config.Dir)), opt); // two tests with different switches cannot share a folder
         controller = await env.CreateCoreWebView2ControllerAsync(Handle);
         controller.ShouldDetectMonitorScaleChanges = false; controller.RasterizationScale = 1; controller.ZoomFactor = zoom; controller.Bounds = new Rectangle(0, 0, 800, 480);
         var web = controller.CoreWebView2; web.IsMuted = muted;
@@ -54,26 +55,50 @@ public sealed class WebPlayer : Form
         {
             if (e.Source.StartsWith("https://home.google.com/") && e.WebMessageAsJson.StartsWith("{\"home\"")) { try { Home?.Invoke(System.Text.Json.Nodes.JsonNode.Parse(e.WebMessageAsJson)!["home"]!); } catch (Exception x) when (x is JsonException or InvalidOperationException or KeyNotFoundException) { Log.Write("google home page: " + x.Message); } return; }
             try { State = JsonSerializer.Deserialize<PlayerState>(e.WebMessageAsJson, Config.Json); } catch (JsonException) { return; }
+            // Every video is as loud as the one in the PC's browser. Pages have a volume of their own, so look at what they say and set it again if it differs.
+            if (Level is { } l && State is { HasVideo: true, Volume: >= 0 } s && Math.Abs(s.Volume - l) > .012 && Ui.Engine.Now - levelled > .4) { levelled = Ui.Engine.Now; Call(string.Create(CultureInfo.InvariantCulture, $"volume({l:0.###})")); Log.Write($"video volume: {s.Volume:P0} here, now {l:P0}"); }
+            if (startAt is { } v && State is { HasVideo: true, Paused: false }) { startAt = null; _ = Task.Delay(150).ContinueWith(_ => Post(x => { x.IsMuted = muted || quiet; return Task.CompletedTask; }, false)); }
+            if (State is { HasVideo: true, Paused: false, Quality: not ("" or "unknown") } q && q.Quality != noted) Log.Write($"video quality: {noted = q.Quality}");
             Changed?.Invoke();
         };
         static string Script(string name) { using var r = new StreamReader(typeof(WebPlayer).Assembly.GetManifestResourceStream(name)!); return r.ReadToEnd(); }
         if (StandIn is not null) await web.AddScriptToExecuteOnDocumentCreatedAsync(File.ReadAllText(Path.Combine(StandIn, "server.js")));
         await web.AddScriptToExecuteOnDocumentCreatedAsync(Script("HomeScript.js").Replace("dry = false", Environment.GetEnvironmentVariable("AX310_TEST") is null || StandIn is not null ? "dry = false" : "dry = true"));
         if (StandIn is not null) web.SetVirtualHostNameToFolderMapping("home.google.com", StandIn, CoreWebView2HostResourceAccessKind.Allow);
-        await web.AddScriptToExecuteOnDocumentCreatedAsync(Script("PlayerScript.js").Replace("auto: true", Config.Current.AutoFullscreenYouTube ? "auto: true" : "auto: false"));
+        await web.AddScriptToExecuteOnDocumentCreatedAsync(Script("PlayerScript.js").Replace("auto: true", Config.Current.AutoFullscreenYouTube ? "auto: true" : "auto: false").Replace("lines = 'large'", Config.Current.LimitVideoTo480 ? "lines = 'large'" : "lines = ''"));
         Ready = true;
         return web;
     }
 
-    public void Open(string url) => Post(w => { State = null; w.Navigate(url); return Task.CompletedTask; });
+    public void Open(string url) { if (Level is { } l) { Open(url, l); return; } Post(w => { State = null; quiet = false; startAt = null; w.IsMuted = muted; w.Navigate(url); return Task.CompletedTask; }); }
+    /// How loud videos are, 0 to 1; null leaves it to the page.
+    public double? Level; double levelled = -9;
+    /// Opens a video without its sound, until Sound is called.
+    public void OpenQuiet(string url) => Post(w => { State = null; startAt = null; w.IsMuted = quiet = true; w.Navigate(url); return Task.CompletedTask; });
+    public void Sound(double? volume) { if ((volume ?? Level) is { } v) { Level = v; Call(string.Create(CultureInfo.InvariantCulture, $"volume({v:0.###})")); } Post(async w => { await Task.Delay(120); quiet = false; w.IsMuted = muted; }, false); }
+    bool quiet; public bool Quiet => quiet;
+    /// Opens a video that starts as loud as asked, 0 to 1. Until that is set nothing is heard; if the page never says it plays, for 8 seconds at most.
+    public void Open(string url, double volume) => Post(w =>
+    {
+        Level = volume; State = null; quiet = false; startAt = volume; w.IsMuted = true; w.Navigate(url); _ = Task.Delay(8000).ContinueWith(_ => Post(x => { if (startAt is not null) { startAt = null; x.IsMuted = muted || quiet; } return Task.CompletedTask; }, false)); return Task.CompletedTask;
+    });
+    double? startAt; string noted = "";
     /// Stops the page while nobody looks at it, so a camera does not keep streaming.
-    public void Sleep() => Post(async w => { if (Location != Parked) return; controller!.IsVisible = false; try { await w.TrySuspendAsync(); } catch (InvalidOperationException) { } }, false);
-    public void Wake() => Post(w => { if (w.IsSuspended) w.Resume(); controller!.IsVisible = true; return Task.CompletedTask; }, false);
+    public void Sleep(bool unlessHeard = false) { asleep = true; Post(async w => { if (!asleep || Location != Parked || unlessHeard && w.IsDocumentPlayingAudio) return; controller!.IsVisible = false; w.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low; try { await w.TrySuspendAsync(); } catch (InvalidOperationException) { } }, false); }
+    public void Wake() { asleep = false; Post(w => { if (w.IsSuspended) w.Resume(); w.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; controller!.IsVisible = true; return Task.CompletedTask; }, false); }
+    volatile bool asleep;
+    /// Ends the browser behind a page that is asleep; the next Open starts it again. A browser takes hundreds of megabytes.
+    public void Shut() => ui.Post(_ =>
+    {
+        if (!asleep || Location != Parked || controller is null) return; Ready = false; State = null; init = null; controller.Close(); controller = null; Hide(); asleep = false;
+    }, null);
     public void ShowOnDesktop(string url) { Open(url); Wake(); Post(w => { if (Location == Parked) ToggleOnDesktop(); return Task.CompletedTask; }); }
     public void OpenHome() => Post(w => { if (w.Source is "about:blank" or "") w.Navigate(Config.Current.VideoHomePage); return Task.CompletedTask; });
     public void GoBack() => Post(w => { if (w.CanGoBack) w.GoBack(); return Task.CompletedTask; }, false);
     /// Calls one of the functions PlayerScript.js puts in the page. userGesture lets the page accept it like a tap.
     public void Call(string js) => Post(w => w.CallDevToolsProtocolMethodAsync("Runtime.evaluate", JsonSerializer.Serialize(new { expression = "window.__ax&&__ax." + js, userGesture = true })), false);
+    /// Runs a script and gives back its answer as JSON.
+    public Task<string> Ask(string js) { var t = new TaskCompletionSource<string>(); Post(async w => { try { t.TrySetResult(await w.ExecuteScriptAsync(js)); } catch (Exception e) { t.TrySetResult("failed: " + e.Message); } }); return t.Task; }
     public void Eval(string js) => Post(w => w.ExecuteScriptAsync(js), false);
     public void Seek(double t) => Call(string.Create(CultureInfo.InvariantCulture, $"seek({t:0.##})"));
     public void Mute() { muted = true; Post(w => { w.IsMuted = true; return Task.CompletedTask; }, false); }
@@ -104,12 +129,14 @@ public sealed class WebPlayer : Form
         if (Location != Parked) { Park(); return Task.CompletedTask; }
         FormBorderStyle = FormBorderStyle.FixedToolWindow; ClientSize = new Size(800, 480);
         var a = Screen.PrimaryScreen!.WorkingArea; Location = new Point(a.Left + (a.Width - Width) / 2, a.Top + (a.Height - Height) / 2);
-        Activate(); controller!.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
+        if (w.IsSuspended) w.Resume(); asleep = false; controller!.IsVisible = true; Activate(); controller!.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
         if (w.Source == "about:blank") w.Navigate(Config.Current.VideoHomePage);
         return Task.CompletedTask;
     });
     void Park() { FormBorderStyle = FormBorderStyle.None; ClientSize = new Size(800, 480); Location = Parked; }
 
+    /// Which video an address is about, however it is written.
+    public static string Id(string url) => System.Text.RegularExpressions.Regex.Match(url, @"youtu\.?be.*?(?:[?&]v=|youtu\.be/|/shorts/|/live/)([\w-]+)|youtu\.be/([\w-]+)") is { Success: true } m ? m.Groups[1].Value + m.Groups[2].Value : url;
     /// youtu.be, shorts and watch links become a plain watch link starting at `time`; anything else is untouched.
     public static readonly string? StandIn = Environment.GetEnvironmentVariable("AX310_HOME");
     public static string Normalise(string url, double time)

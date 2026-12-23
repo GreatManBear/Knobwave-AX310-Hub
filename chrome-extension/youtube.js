@@ -1,12 +1,15 @@
 // Adds the deck button to the YouTube player and tells the hub what is playing, so the deck can offer to take over.
 const video = () => document.querySelector('#movie_player video');
+// Where YouTube's own volume slider stands, 0 to 1.
+const volume = () => { const p = document.querySelector('.ytp-volume-panel')?.getAttribute('aria-valuenow'); return p == null ? undefined : p / 100; };
+const title = () => document.title.replace(/^\(\d+\) /, '').replace(/ - YouTube$/, '');
 const watching = () => location.pathname === '/watch' || location.pathname.startsWith('/shorts/');
 const send = (path, body) => chrome.runtime.sendMessage({ path, body }).catch(() => false);
 
 async function playOnDeck() {
   const v = video(); if (!watching()) return false;
-  const ok = await send('/play', { url: location.href, time: v ? v.currentTime : 0 });
-  if (ok) v?.pause(); else flash('Knobwave is not running');
+  const ok = await send('/play', { url: location.href, title: title(), time: v ? v.currentTime : 0, volume: volume(), share: true });
+  if (!ok) flash('Knobwave is not running');
   return ok;
 }
 function flash(text) {
@@ -27,10 +30,10 @@ function addButton() {
 let last = '';
 function report(gone) {
   const v = video(), playing = !gone && watching() && v && !v.paused && document.querySelector('.ad-showing') === null;
-  const key = playing ? location.href + Math.round(v.currentTime / 5) : ''; if (key === last) return; last = key;
-  send('/now', playing ? { url: location.href, title: document.title.replace(/^\(\d+\) /, '').replace(/ - YouTube$/, ''), time: v.currentTime, playing: true } : {});
+  const key = playing ? location.href + Math.round(v.currentTime / 5) + '/' + volume() : ''; if (key === last) return; last = key;
+  send('/now', playing ? { url: location.href, title: title(), time: v.currentTime, playing: true, volume: volume() } : {});
 }
-for (const e of ['playing', 'pause', 'seeked', 'ended']) document.addEventListener(e, () => { addButton(); report(false); }, true);
+for (const e of ['playing', 'pause', 'seeked', 'ended', 'volumechange']) document.addEventListener(e, () => { addButton(); report(false); }, true);
 document.addEventListener('yt-navigate-finish', () => { addButton(); report(false); });
 window.addEventListener('pagehide', () => report(true));
 chrome.runtime.onMessage.addListener((m, _, reply) => { if (m === 'play-on-deck') { if (!watching()) { reply(null); return; } playOnDeck().then(reply); return true; } });

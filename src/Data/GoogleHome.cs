@@ -38,12 +38,14 @@ public sealed class GoogleHome : ISmartHome
         }
         else if (!on && users == 0) { ShowCamera(null); sleptAt = Ui.Engine.Now; Rest(); }
     }
-    bool awake;
+    volatile bool awake; int naps; /// Tests shorten it.
+    public static TimeSpan Nap = TimeSpan.FromMinutes(10);
     /// The page sleeps while nobody looks, but not before a lock or door that was just pressed has reported back.
     void Rest()
     {
         if (users > 0 || !awake || Last is { Item.Sensitive: true, Reply: Reply.Sending or Reply.Sent } && Ui.Engine.Now - sentAt < 120 || Entities.Any(e => e.Sensitive && e.State is "unlocking" or "locking" or "opening" or "closing") && Ui.Engine.Now - sentAt < 120) return;
-        awake = false; Web.Sleep();
+        awake = false; Web.Sleep(); int mine = ++naps; // after ten minutes the page would be loaded anew anyway, so its browser can go
+        _ = Task.Delay(Nap).ContinueWith(_ => { if (!awake && mine == naps) { opened = false; Web.Shut(); } });
     }
     /// Fills the hidden page with this camera's live picture; null puts the page back.
     public void ShowCamera(string? id) { if (id == camera) return; camera = id; Js($"camera({JsonSerializer.Serialize(id)})"); }

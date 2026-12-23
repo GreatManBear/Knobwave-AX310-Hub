@@ -22,9 +22,10 @@ html.ax-fill #masthead-container { display: none !important }
     window.chrome.webview.postMessage({
       url: location.href, title: document.title.replace(/^\(\d+\) /, '').replace(/ - YouTube$/, ''), hasVideo: !!v, filled: filled(), typing: typing(document.activeElement), typingY: typing(document.activeElement) ? document.activeElement.getBoundingClientRect().bottom * 480 / innerHeight : 0,
       time: v ? v.currentTime : 0, duration: v && isFinite(v.duration) ? v.duration : 0, paused: v ? v.paused : true, rate: v ? v.playbackRate : 1,
-      ad: !!document.querySelector('.ad-showing'), captions: document.querySelector('.ytp-subtitles-button')?.getAttribute('aria-pressed') === 'true'
+      ad: !!document.querySelector('.ad-showing'), captions: document.querySelector('.ytp-subtitles-button')?.getAttribute('aria-pressed') === 'true', quality: document.getElementById('movie_player')?.getPlaybackQuality?.() ?? '', volume: loud(v)
     });
   };
+  const loud = v => { const p = document.getElementById('movie_player'); return p?.getVolume ? p.isMuted?.() ? 0 : p.getVolume() / 100 : v ? v.muted ? 0 : v.volume : -1; };
   const fill = on => {
     document.querySelectorAll('.ax-player').forEach(e => e.classList.remove('ax-player')); root().classList.remove('ax-fill');
     const v = on && video();
@@ -35,7 +36,22 @@ html.ax-fill #masthead-container { display: none !important }
     window.dispatchEvent(new Event('resize')); post(true);
   };
   const click = q => document.querySelector(q)?.click();
+  // The deck has 480 lines, so more than 480p is only work: YouTube is asked for that once per video.
+  const lines = 'large'; let asked = '';
+  const limit = () => { const p = document.getElementById('movie_player'), key = location.href + document.querySelector('.ad-showing'); if (!lines || !p?.setPlaybackQualityRange || asked === key || !p.getAvailableQualityLevels?.().includes(lines)) return; asked = key; p.setPlaybackQualityRange(lines, lines); };
+  let jumped = 0;
   window.__ax = {
+    // Stay with the player on the PC: small differences by going a little faster or slower, big ones with a jump.
+    follow(t, play, rate) {
+      const v = video(); if (!v || document.querySelector('.ad-showing')) return;
+      if (v.paused === play) { if (play) v.play()?.catch?.(() => {}); else v.pause(); }
+      const d = t === null ? 0 : t - v.currentTime; let r = rate;
+      if (!play) { if (Math.abs(d) > .3) v.currentTime = t; }
+      else if (Math.abs(d) > 1.5) { if (performance.now() - jumped > 4000) { jumped = performance.now(); v.currentTime = t + .3; } }
+      else if (Math.abs(d) > .06) r = rate * (1 + Math.max(-.25, Math.min(.25, Math.round(d * 10) / 20 || Math.sign(d) * .05)));
+      if (Math.abs(v.playbackRate - r) > .001) v.playbackRate = r;
+    },
+    volume(x) { const p = document.getElementById('movie_player'); if (p?.setVolume) { p.unMute?.(); p.setVolume(Math.round(x * 100)); } else { const v = video(); if (v) { v.muted = false; v.volume = x; } } },
     auto: true, fill, leave() { leftFull = watchId(); fill(false); },
     toggle() { const v = video(); if (v) v.paused ? v.play() : v.pause(); }, pause() { video()?.pause(); },
     seek(t) { const v = video(); if (v) { v.currentTime = Math.max(0, Math.min(t, v.duration || t)); post(true); } }, skip(d) { const v = video(); if (v) this.seek(v.currentTime + d); },
@@ -43,7 +59,7 @@ html.ax-fill #masthead-container { display: none !important }
     speed() { const v = video(), s = [1, 1.25, 1.5, 2]; if (v) v.playbackRate = s[(s.indexOf(v.playbackRate) + 1) % s.length]; }
   };
   for (const e of ['timeupdate', 'play', 'pause', 'loadedmetadata', 'seeked', 'ratechange', 'ended']) document.addEventListener(e, () => post(e !== 'timeupdate'), true);
-  document.addEventListener('playing', () => { const id = watchId(); if (window.__ax.auto && id && id !== leftFull && !filled()) fill(true); }, true);
+  document.addEventListener('playing', () => { limit(); const id = watchId(); if (window.__ax.auto && id && id !== leftFull && !filled()) fill(true); }, true);
   for (const e of ['focusin', 'focusout']) document.addEventListener(e, () => setTimeout(() => post(true), 60), true);
   document.addEventListener('yt-navigate-finish', () => { if (!watchId() && filled()) fill(false); else post(true); });
   document.addEventListener('DOMContentLoaded', () => post(true));

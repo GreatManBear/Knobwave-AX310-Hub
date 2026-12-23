@@ -34,7 +34,7 @@
   // The doorbell's tile, with a call between two ends inside this page. The far end says how loud the talking is that reaches it.
   document.addEventListener('DOMContentLoaded', async () => {
     const x = new AudioContext(), c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 640; c.height = 384; let n = 0; setInterval(() => { g.fillStyle = '#204060'; g.fillRect(0, 0, 640, 384); g.fillStyle = '#fc8'; g.fillRect(40 + n++ % 500, 150, 60, 90); }, 50);
-    const tone = x.createOscillator(), out = x.createMediaStreamDestination(); tone.connect(out); tone.start(); const far = new RTCPeerConnection(), near = new RTCPeerConnection();
+    const tone = x.createOscillator(), out = x.createMediaStreamDestination(); hush = x.createGain(); hush.gain.value = .001; tone.connect(hush).connect(out); tone.start(); const far = new RTCPeerConnection(), near = new RTCPeerConnection();
     far.onicecandidate = e => near.addIceCandidate(e.candidate ?? undefined).catch(() => { }); near.onicecandidate = e => far.addIceCandidate(e.candidate ?? undefined).catch(() => { });
     const silent = x.createMediaStreamDestination().stream.getAudioTracks()[0]; near.addTransceiver(silent, { direction: 'sendrecv' }); near.addTransceiver('video', { direction: 'recvonly' });
     const v = document.createElement('video'); v.muted = v.autoplay = true; const s = new MediaStream(); near.ontrack = e => { s.addTrack(e.track); v.srcObject = s; };

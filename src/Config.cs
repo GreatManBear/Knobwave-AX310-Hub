@@ -9,7 +9,11 @@ public sealed class Config
     public double MaxFps { get; set; } = 30;
     /// Keep every picture on that exact beat.
     public bool SteadyPictures { get; set; } = false;
+    /// How loud videos on the deck are, 0 to 1: learned from the browser on the PC.
+    public double? VideoVolume { get; set; }
     public int JpegQuality { get; set; } = 90;
+    /// Compress only what changed on the screen, with Knobwave's own JPEG writer. Off: SkiaSharp's, for all of it, every time.
+    public bool FastPictures { get; set; } = true;
     /// 25..100
     public int ScreenBrightness { get; set; } = 100;
     /// mixer | video | hub | home | security | pc
@@ -26,6 +30,8 @@ public sealed class Config
     /// Process name -> label
     public Dictionary<string, string> AppNames { get; set; } = new() { ["msedgewebview2"] = "Web player" };
     public string VideoHomePage { get; set; } = "https://www.youtube.com/";
+    /// YouTube at 480p at most: the deck shows no more, and it saves work and data.
+    public bool LimitVideoTo480 { get; set; } = true;
     public bool AutoFullscreenYouTube { get; set; } = true;
     /// Yahoo Finance symbols. TSX tickers end in .TO
     public List<Quoted> Watchlist { get; set; } =
@@ -43,8 +49,8 @@ public sealed class Config
     public string Theme { get; set; } = "Amber";
     /// Wave, Steady, Pulse, Blink, Rainbow pulse, Rainbow blink, Music, Windows, Off or Leave as is.
     public string LightStrip { get; set; } = "Wave";
-    /// Wave, Page, Steady, Pulse, Music or Off
-    public string ButtonLights { get; set; } = "Wave";
+    /// Harmony, Wave, Page, Steady, Pulse, Music or Off
+    public string ButtonLights { get; set; } = "Harmony";
     /// Snake (crawls from knob to knob, and on through buttons and strip where those are on Wave), Wave (a rainbow turning inside each dial), Ripple, Drift, Rainbow, Steady, Pulse, Music or Off. While you turn a knob its ring shows the volume.
     public string RingLights { get; set; } = "Snake";
     /// "#RRGGBB", or empty for the theme colour.
@@ -58,10 +64,11 @@ public sealed class Config
     public bool RedWhenMuted { get; set; } = true;
     /// The Apps tab: [{ "name": "...", "do": "..." }]. See Buttons and apps on the tray menu.
     public List<Ui.Tile>? Tiles { get; set; }
-    /// Minutes untouched before the clock shows (never over a video). 0 = never.
-    public int IdleClockMinutes { get; set; } = 15;
+    /// Minutes without a touch on the deck until the screen saver (time, weather, markets, headlines), whatever the PC does. It also comes with the
+    /// dimming below, and never over a video on the deck. 0 = no screen saver.
+    public int IdleClockMinutes { get; set; } = 1;
     /// Dims screen and lights when neither the PC nor the deck was used for a while, and switches them off with the PC's screens
-    /// or on LumaGuard's Good night. Never over a playing video.
+    /// or on LumaGuard's Good night. A video on the PC or the deck counts as use.
     public bool RestWhenAway { get; set; } = true;
     /// Minutes, 0 = never dim. And how far.
     public int DimAfterMinutes { get; set; } = 5;
@@ -80,7 +87,7 @@ public sealed class Config
     public List<string> HomeFavourites { get; set; } = [];
     /// Locks and doors that asked for a PIN. The hub adds them by itself; PINs are never stored.
     public List<string> PinDevices { get; set; } = [];
-    /// For the temperature beside the clock, e.g. "London". Empty = off.
+    /// For the weather, e.g. "London". Empty = where Windows says this PC is, to about 10 km, if you allow it. "off" = no weather.
     public string City { get; set; } = "";
     public int QuoteRefreshSeconds { get; set; } = 60;
     public int NewsRefreshMinutes { get; set; } = 5;
