@@ -47,7 +47,7 @@ sealed class Engine : IDisposable
         float x = 4; tabEnds = [.. pages.Select(p => x += Math.Max(pages.Length > 7 ? 56 : 60, Draw.Measure(p.Name, 19, true) + (pages.Length > 7 ? 23 : 31)))]; TabMids = [.. tabEnds.Select((end, i) => (int)((i == 0 ? 4 : tabEnds[i - 1]) + end) / 2)];
         google.Said += s => Toast(s, 3); _ = Task.Run(WindowCapture.Warm);
         page = pages.FirstOrDefault(p => p.Name.Equals(Config.Current.StartPage, StringComparison.OrdinalIgnoreCase)) ?? pages[0];
-        deck.Event += e => Post(() => Handle(e));
+        deck.NextLight = () => show.Next(Now); deck.Event += e => Post(() => Handle(e));
         audio.Changed += Wake; data.Changed += Wake; web.Changed += Wake; sites.Changed += Wake; google.Changed += Wake; chrome.Changed += Wake; home.Changed += Wake; Config.Changed += Redraw; Config.Changed += () => Post(Lights); windows.Changed += () => Post(Lights);
         Microsoft.Win32.SystemEvents.SessionSwitch += OnSession;
         chrome.PlayRequested += (url, t) => Post(() => PlayOnDeck(url, t));
@@ -155,6 +155,7 @@ sealed class Engine : IDisposable
         if (e is DeckSoundRead) { dirty = true; return; } lastUse = Now;
         if (page == clock && clock.Locked && e is not (DeckConnected or KnobTurned or KnobPushed)) return;
         if (page == clock && clock.Idle && e is ButtonPressed or KnobTurned or KnobPushed) { bool was = clock.Idle && !clock.Locked; if (was && page == clock) { Back(); if (e is ButtonPressed) return; } }
+        if (e is KnobTurned or KnobPushed) show.Turned(e is KnobTurned a ? a.Knob : ((KnobPushed)e).Knob, Now);
         switch (e)
         {
             case DeckConnected: show.Reset(); Lights(); dirty = true; break;
@@ -165,7 +166,7 @@ sealed class Engine : IDisposable
             case ButtonPressed { Button: 2 }: // Hub, then the tabs after it
                 heldButton = 2; heldSince = Now; int at = Array.IndexOf(pages, page); if (at < 2) Go(2); else if (!page.Reselect()) Go(at == pages.Length - 1 ? 2 : at + 1); dirty = true; break;
             case ButtonPressed b: heldButton = b.Button; heldSince = Now; if (page == pages[b.Button]) page.Reselect(); else Go(b.Button); dirty = true; break;
-            case KnobTurned k when page.Knob(k.Knob, k.Delta): dirty = true; break;
+            case KnobTurned k when page.Knob(k.Knob, k.Delta): Lights(); dirty = true; break;
             case KnobTurned k when ChannelFor(k.Knob) is { } ch: turned[k.Knob] = Now; Audio.Change(ch.Key, k.Delta * Config.Current.VolumeStepPercent / 100f); VolumeToast(ch.Key); Lights(); break;
             case KnobPushed k when ChannelFor(k.Knob) is { } ch: turned[k.Knob] = Now; Audio.ToggleMute(ch.Key); VolumeToast(ch.Key); Lights(); break;
             case TouchEvent t:
@@ -223,7 +224,7 @@ sealed class Engine : IDisposable
         Announce();
         if (TimerEnds > 0 && Now >= TimerEnds) { TimerEnds = -1; flashUntil = Now + 8; Toast("Time is up"); System.Media.SystemSounds.Exclamation.Play(); Lights(); }
         if (flashUntil > 0 && Now > flashUntil) { flashUntil = -1; Lights(); }
-        if (show.Animated && Now - shownAt >= LightStep - .001) Lights();
+        if (show.Animated && (Now - shownAt >= LightStep - .001 || Now - turned.Max() < DialTime && Dials() is { } d && dials is not null && !d.SequenceEqual(dials))) Lights();
         if (Audio.State.Mic is { } m && m.Muted != micMuted) { micMuted = m.Muted; Lights(); }
         if (heldSince > 0 && Now - heldSince > .75) { int b = heldButton; heldSince = -1; heldButton = -1; Held(b); }
         int idle = Config.Current.IdleClockMinutes; if (idle > 0 && page != clock && !page.FullScreen && Now - lastUse > idle * 60) { Open(clock); clock.Idle = true; }
@@ -240,13 +241,13 @@ sealed class Engine : IDisposable
     public void SendToDeck() => Post(() => { if (Chrome.Now is { } n) { _ = Media.PauseChrome(); PlayOnDeck(n.Url, n.Position); } else { Go(1); video.OpenCopied(); } });
 
     /// When each knob was last turned: its ring shows the volume until it has been left alone for a moment.
-    readonly double[] turned = [-9, -9, -9, -9, -9, -9]; const double LightStep = .052, DialTime = 1.8;
+    readonly double[] turned = [-9, -9, -9, -9, -9, -9]; Dial?[]? dials; const double LightStep = .052, DialTime = 1.8;
     Dial?[]? Dials() { if (turned.Max() < Now - DialTime) return null; var d = new Dial?[6]; for (int i = 0; i < 6; i++) if (Now - turned[i] < DialTime && ChannelFor(i) is { } ch) d[i] = new(ch.Volume, ch.Muted, i < 2 ? Themes.Current.Led : ch.Colour); return d; }
     /// Buttons, rings and strip, as chosen on the Lights page.
     public void Lights()
     {
         if (!Deck.Connected) return; shownAt = Now; var w = windows.Now; int at = pages.Contains(page) ? Math.Min(2, Array.IndexOf(pages, page)) : -1; SKColor[]? own = null;
-        show.Update(new(at, micMuted == true, flashUntil > 0, Now, Audio.State.Master is { Muted: false } ? Audio.Level : 0, (w.On, w.Colour, w.Effect, w.Speed), own, Dials()), Config.Current, Themes.Current.Led, Deck.Send);
+        show.Update(new(at, micMuted == true, flashUntil > 0, Now, Audio.State.Master is { Muted: false } ? Audio.Level : 0, (w.On, w.Colour, w.Effect, w.Speed), own, dials = Dials()), Config.Current, Themes.Current.Led); Deck.Relight();
         Audio.Listening = show.Listens;
     }
 

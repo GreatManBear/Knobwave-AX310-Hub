@@ -10,6 +10,9 @@ public interface IDeck : IDisposable
     void SendFrame(byte[] jpeg);
     /// Queues a small command (lights, brightness).
     void Send(byte[] feature);
+    /// Asked for the next light order each time the deck has taken the last one; null when there is none. Relight asks again.
+    Func<byte[]?>? NextLight { get => null; set { } }
+    void Relight() { }
     /// Leaves this picture up, dimmed and with the lights off, and ignores everything else until Unrest.
     void Rest(byte[] jpeg) { }
     void Unrest() { }
@@ -124,7 +127,7 @@ public sealed class UsbDeck : IDeck
         lock (frame)
         {
             if (!Connected) return; resting = KeepPicture = true; features.Clear(); Put(jpeg);
-            try { foreach (var f in Protocol.LightsOff().Append(Protocol.Display(35))) { lock (write) stream?.SetFeature(f); Thread.Sleep(Protocol.TakesTurns(f) ? 25 : 12); } } catch (Exception e) { Log.Write("standby: " + e.Message); }
+            try { using var timer = new Ui.PreciseTimer(); foreach (var f in Protocol.LightsOff().Append(Protocol.Display(35))) Give(f, timer); } catch (Exception e) { Log.Write("standby: " + e.Message); }
         }
         Log.Write("standby picture sent");
     }
@@ -133,31 +136,58 @@ public sealed class UsbDeck : IDeck
         if (!resting) return; resting = KeepPicture = false; Send(Protocol.Display((byte)Config.Current.ScreenBrightness)); Event?.Invoke(new DeckConnected());
     }
 
-    // Sent by a thread of their own, spaced out because the deck drops back-to-back colour records.
+    // Small commands have a thread of their own. Lights are asked for one by one, so what is sent is never out of date.
     readonly System.Collections.Concurrent.ConcurrentQueue<byte[]> features = new();
     public void Send(byte[] feature) { if (Connected && !resting && features.Count < 50) { features.Enqueue(feature); queued.Set(); } }
-    readonly AutoResetEvent queued = new(false);
+    public Func<byte[]?>? NextLight { get; set; } public void Relight() => queued.Set();
+    readonly AutoResetEvent queued = new(false); readonly object ask = new(), giving = new();
     void SendFeatures()
     {
+        using var timer = new Ui.PreciseTimer(); long since = 0; int from = 0;
         while (!stop)
         {
+            try
+            {
+                if (Connected && !resting && (features.TryDequeue(out var f) || (f = NextLight?.Invoke()) is not null)) { if (since == 0) (since, from) = (Stopwatch.GetTimestamp(), Orders); Give(f, timer); continue; }
+                if (since != 0 && Orders - from > 90) Log.Write($"lights: {Orders - from} orders in {Stopwatch.GetElapsedTime(since).TotalSeconds:0.0} s, {Late} sent again"); since = 0;
+            }
+            catch (Exception e) { Log.Write("light command dropped: " + e.Message); Thread.Sleep(100); }
             queued.WaitOne();
-            while (!stop && features.TryDequeue(out var f)) { try { lock (write) if (!resting) stream?.SetFeature(f); } catch (Exception e) { Log.Write("light command dropped: " + e.Message); } Thread.Sleep(Protocol.TakesTurns(f) ? 25 : 12); }
         }
     }
+    /// Sends a command and, for lights, waits until the deck has taken it.
+    void Give(byte[] f, Ui.PreciseTimer timer)
+    {
+        int bit = Protocol.Taken(f); var answer = new byte[65];
+        lock (giving) for (int tries = 0; tries < 3; tries++)
+        {
+            lock (write) { if (stream is null) return; stream.SetFeature(f); } if (bit < 0) { timer.Wait(.012); return; }
+            timer.Wait(.004);
+            for (long start = Stopwatch.GetTimestamp(); Stopwatch.GetElapsedTime(start).TotalMilliseconds < 100; timer.Wait(.001))
+                lock (ask)
+                {
+                    lock (write) { if (stream is null) return; stream.SetFeature(Protocol.Get(f[3], 10)); }
+                    timer.Wait(.003); lock (write) { if (stream is null) return; stream.GetFeature(answer); }
+                    if (answer[1] == 0x81 && answer[3] == f[3] && (answer[5 + bit] & 0x80) == 0) { Orders++; return; }
+                }
+            Late++;
+        }
+    }
+    /// Light orders taken, and times one had to be sent again.
+    public int Orders, Late;
     public DeckSound? Sound { get; private set; } volatile bool wantSound; public void ReadSound() => wantSound = true;
     public void SetSound(DeckLevel level, int value) { if (Sound is not { } s) return; Sound = s.With(level, value); Send(Protocol.Set(Protocol.LevelAddress(level), (byte)Sound[level])); }
     /// What a register holds right now, or null.
     public byte[]? Read(byte address, byte length)
     {
-        lock (write) { if (stream is not { } s) return null; var r = new byte[65]; try { s.SetFeature(Protocol.Get(address, length)); Thread.Sleep(15); s.GetFeature(r); } catch (Exception e) { Log.Write("read: " + e.Message); return null; } return r[1] == 0x81 && r[3] == address ? r[5..(5 + length)] : null; }
+        lock (ask) lock (write) { if (stream is not { } s) return null; var r = new byte[65]; try { s.SetFeature(Protocol.Get(address, length)); Thread.Sleep(15); s.GetFeature(r); } catch (Exception e) { Log.Write("read: " + e.Message); return null; } return r[1] == 0x81 && r[3] == address ? r[5..(5 + length)] : null; }
     }
     void AskSound(HidStream s)
     {
         wantSound = false; var v = new int[3];
         for (int i = 0; i < 3; i++)
         {
-            byte a = Protocol.LevelAddress((DeckLevel)i); var r = new byte[65]; lock (write) { s.SetFeature(Protocol.Get(a, 1)); Thread.Sleep(12); s.GetFeature(r); }
+            byte a = Protocol.LevelAddress((DeckLevel)i); var r = new byte[65]; lock (ask) lock (write) { s.SetFeature(Protocol.Get(a, 1)); Thread.Sleep(12); s.GetFeature(r); }
             if (r[1] != 0x81 || r[3] != a) { Log.Write($"deck did not answer for {(DeckLevel)i}"); return; } v[i] = r[5];
         }
         Sound = new DeckSound(v[0], v[1], v[2]); Event?.Invoke(new DeckSoundRead());
