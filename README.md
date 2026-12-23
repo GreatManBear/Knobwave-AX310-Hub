@@ -15,8 +15,9 @@ deck for your Windows PC. No account, no Creator Central, no driver.
 - **PC:** load, temperatures, power plans.
 - **Apps:** programs, shortcuts, sounds, timers and more, on tiles you choose. The four buttons can do the same.
 - **Lights:** a rainbow snake that crawls from knob to knob, or waves and other effects. Turn a knob and its ring shows the volume.
-- **Rests when you do:** after 5 minutes unused it dims to a screen saver with time, weather, markets and headlines, never over a
-  video. It goes dark with your PC's screens. Follows Good night in
+- **Screen saver:** time, weather, markets and headlines after a minute without a touch, or with a tap on the time.
+- **Rests when you do:** dims after 5 minutes without PC or deck, never over a video, and goes dark with your PC's screens.
+  Follows Good night in
   [LumaGuard Desktop](https://github.com/GreatManBear/lumaguard-desktop).
 
 ## Install

@@ -11,7 +11,7 @@ sealed class Saver(Engine e)
     {
         bool c = seen != e.Data.Version; seen = e.Data.Version; if (Engine.Now - turned > Turn) { turned = Engine.Now; headline++; c = true; } return c;
     }
-    public void Paint(SKCanvas c, Track? track)
+    public void Paint(SKCanvas c, Track? track, bool asked)
     {
         var now = DateTime.Now; c.Label(Local.BigClock(now), 30, 146, 144, Draw.Text, true); c.Label(now.ToString("dddd, MMMM d"), 38, 192, 26, Draw.Dim);
         if (e.Data.Sky is { } s)
@@ -20,7 +20,7 @@ sealed class Saver(Engine e)
             c.Label(WeatherArt.Name(s.Code, s.Day), 772, 154, 22, Draw.Text, false, SKTextAlign.Right, 270);
             c.Label($"{Local.Degrees(s.High)} / {Local.Degrees(s.Low)}" + (s.Rain >= 20 ? $"    {s.Rain}% chance of {(WeatherArt.Snow(s.Code) || s.High <= 1 ? "snow" : "rain")}" : ""), 772, 186, 19, Draw.Dim, false, SKTextAlign.Right, 270);
         }
-        Markets(c); Line(c, track);
+        Markets(c); if (asked && e.TimerEnds <= 0) Buttons(c); else Line(c, track);
     }
     void Markets(SKCanvas c)
     {
@@ -39,6 +39,12 @@ sealed class Saver(Engine e)
     public static readonly SKRect Offered = new(624, 408, 776, 464);
     public bool Takes(int x, int y) => e.Offer is not null && e.TimerEnds <= 0 && Offered.Contains(x, y);
     public static void TakeOver(SKCanvas c, SKRect r) { c.Box(r, Ui.Draw.Accent, r.Height / 2); c.Glyph(Icons.Play, r.Left + 28, r.MidY, 20, Ui.Draw.OnAccent); c.Label("Watch here", r.Left + 46, r.MidY + 6, 18, Ui.Draw.OnAccent, true); }
+    /// For someone who tapped the clock, instead of the bottom line.
+    public static readonly SKRect Timers = new(24, 408, 224, 464), Lights = new(236, 408, 436, 464);
+    void Buttons(SKCanvas c)
+    {
+        foreach (var (r, text) in new[] { (Timers, "Timers"), (Lights, "Lights") }) { c.Box(r, Ui.Draw.Raised, r.Height / 2); c.Label(text, r.MidX, r.MidY + 7, 19, Ui.Draw.Text, true, SKTextAlign.Center); } if (e.Offer is not null) TakeOver(c, Offered);
+    }
     void Line(SKCanvas c, Track? track)
     {
         if (e.TimerEnds > 0) { c.Label($"Timer  {TimeSpan.FromSeconds(Math.Ceiling(e.TimerLeft)):h\\:mm\\:ss}", 400, 444, 28, Draw.Accent, true, SKTextAlign.Center); return; }

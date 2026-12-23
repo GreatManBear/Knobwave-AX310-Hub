@@ -64,9 +64,9 @@ public sealed class Config
     public bool RedWhenMuted { get; set; } = true;
     /// The Apps tab: [{ "name": "...", "do": "..." }]. See Buttons and apps on the tray menu.
     public List<Ui.Tile>? Tiles { get; set; }
-    /// Minutes until the screen saver (time, weather, markets, headlines) when only the deck is left alone. It also comes with the
-    /// dimming below, and never over a video. 0 = no screen saver.
-    public int IdleClockMinutes { get; set; } = 15;
+    /// Minutes without a touch on the deck until the screen saver (time, weather, markets, headlines), whatever the PC does. It also comes with the
+    /// dimming below, and never over a video on the deck. 0 = no screen saver.
+    public int IdleClockMinutes { get; set; } = 1;
     /// Dims screen and lights when neither the PC nor the deck was used for a while, and switches them off with the PC's screens
     /// or on LumaGuard's Good night. A video on the PC or the deck counts as use.
     public bool RestWhenAway { get; set; } = true;

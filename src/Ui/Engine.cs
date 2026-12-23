@@ -128,6 +128,7 @@ sealed class Engine : IDisposable
                 wait = Math.Min(Math.Min(rest.Now == Shade.Bright ? page.WaitMs : Math.Max(250, page.WaitMs), rest.WaitMs(Now, lastUse)), (60 - clock.Second) * 1000 + 20);
                 if (pressedAt > 0 && !pressing) wait = Math.Min(wait, 60); if (heldSince > 0) wait = Math.Min(wait, 60); if (TimerEnds > 0) wait = Math.Min(wait, (int)Math.Clamp(TimerLeft * 1000 + 5, 1, 60000));
                 if (show.Animated) wait = Math.Min(wait, (int)Math.Clamp((shownAt + show.Every - Now) * 1000 + 1, 1, 250));
+                if (Config.Current.IdleClockMinutes is > 0 and var idle && page != this.clock && !page.FullScreen) wait = Math.Min(wait, (int)Math.Clamp((lastUse + idle * 60 - Now) * 1000 + 20, 1, 60000));
                 if (watched.Count > 0) wait = Math.Min(wait, 500); if (toastAt > 0) wait = Math.Min(wait, (int)(toastLeft * 1000) + 10);
                 if (dirty && rest.Now != Shade.Dark)
                 {
@@ -171,7 +172,7 @@ sealed class Engine : IDisposable
     {
         if (e is DeckSoundRead) { dirty = true; return; } if (e is not DeckConnected) lastUse = Now;
         if (page == clock && clock.Locked && e is not (DeckConnected or KnobTurned or KnobPushed)) return;
-        if (page == clock && clock.Idle && e is ButtonPressed or KnobTurned or KnobPushed) { bool was = clock.Idle && !clock.Locked; if (was && page == clock) { Back(); if (e is ButtonPressed) return; } }
+        if (page == clock && clock.Idle && !clock.Locked && e is ButtonPressed) { Back(); return; } // a knob only shows its volume over it
         if (e is KnobTurned or KnobPushed) show.Turned(e is KnobTurned a ? a.Knob : ((KnobPushed)e).Knob, Now);
         switch (e)
         {
@@ -189,7 +190,7 @@ sealed class Engine : IDisposable
             case TouchEvent t:
                 pressing = t.Phase != TouchPhase.Up; if (t.Phase == TouchPhase.Down) { pressX = t.X; pressY = t.Y; } else if (Math.Abs(t.X - pressX) + Math.Abs(t.Y - pressY) > 24) pressedAt = -1; if (t.Phase == TouchPhase.Down) pressedAt = Now; dirty = true;
                 if (t.Phase == TouchPhase.Down) headerTouch = !page.FullScreen && t.Y < 56;
-                if (headerTouch && offerAt.Contains(t.X, 30)) { if (t.Phase == TouchPhase.Down) TakeOver(); } else if (headerTouch) { if (t.Phase == TouchPhase.Down && t.X >= tabEnds[^1] + 6) Open(clock); else if (t.Phase == TouchPhase.Down) { int i = Math.Max(0, Array.FindIndex(tabEnds, x => t.X < x)); if (t.X >= tabEnds[^1]) i = pages.Length - 1; if (page == pages[i]) page.Reselect(); else Go(i); dirty = true; } }
+                if (headerTouch && offerAt.Contains(t.X, 30)) { if (t.Phase == TouchPhase.Down) TakeOver(); } else if (headerTouch) { if (t.Phase == TouchPhase.Down && t.X >= tabEnds[^1] + 6) Save(asked: true); else if (t.Phase == TouchPhase.Down) { int i = Math.Max(0, Array.FindIndex(tabEnds, x => t.X < x)); if (t.X >= tabEnds[^1]) i = pages.Length - 1; if (page == pages[i]) page.Reselect(); else Go(i); dirty = true; } }
                 else page.Touch(t);
                 break;
         }
@@ -197,22 +198,22 @@ sealed class Engine : IDisposable
 
     public Page Page => page; public void Go(string name) { int i = Array.FindIndex(pages, p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)); if (i >= 0) Go(i); }
     /// Where you were before the Video page. What is finished there goes back to it, so nobody is left on a page with nothing to do.
-    Page? cameFrom;
+    Page? cameFrom; bool saverBefore = true;
     public void Done()
     {
-        var (to, old) = (cameFrom ?? mixer, before); if (page == to) return;
+        var (to, old) = (cameFrom ?? mixer, before); if (page == to) return; if (saverBefore) { before = to; Save(); before = to; return; }
         if (pages.Contains(to)) Go(Array.IndexOf(pages, to)); else { Open(to); before = old; }
     }
     public void Go(int i)
     {
-        if (pages[i] == video && page != video) cameFrom = page == clock && clock.Idle ? before : page;
+        if (pages[i] == video && page != video) { saverBefore = page == clock && clock.Idle; cameFrom = saverBefore ? before : page; }
         dirty = true; if (page == pages[i]) return;
         page.Leave(); page = pages[i]; page.Enter(); Lights();
     }
     public void OpenClock() => Open(clock); public void OpenLights() => Open(lightsPage); public void OpenTuning() => Open(tuning);
     void Open(Page p)
     {
-        if (page == p) return; if (pages.Contains(page)) before = page; page.Leave(); page = p; if (p == clock) clock.Idle = false; p.Enter(); Lights(); dirty = true;
+        if (page == p) return; if (pages.Contains(page)) before = page; page.Leave(); page = p; if (p == clock) clock.Idle = clock.Asked = false; p.Enter(); Lights(); dirty = true;
     }
     public void Back() { if (page == tuning) Open(lightsPage); else if (!pages.Contains(page)) Go(Math.Max(0, Array.IndexOf(pages, before))); }
     void OnSession(object _, Microsoft.Win32.SessionSwitchEventArgs e) => Post(() =>
@@ -244,7 +245,7 @@ sealed class Engine : IDisposable
     }
 
     /// Nobody there: less light, fewer pictures, and in the dark none at all.
-    readonly Rest rest = new(); double drawnAt, movingAt = -99, shownFrom; byte[]? shown; bool sleptOnClock; double backAt = -1e9;
+    readonly Rest rest = new(); double drawnAt, movingAt = -99, shownFrom; byte[]? shown; bool sleptOnClock; 
     public Shade Shade => rest.Now; public void ScreensOff(bool off) => Post(() => { rest.Screens(off, Now); }); public void Night(bool on) => Post(() => { rest.Night(on, Now); });
     /// For the tests: as if the deck had not been touched for this long.
     public void Forget(double seconds) => Post(() => lastUse = Now - seconds);
@@ -257,11 +258,13 @@ sealed class Engine : IDisposable
             Log.Write(now == Shade.Bright ? "somebody is back" : $"nobody there: {was} -> {now}"); Audio.Calm = now != Shade.Bright; dirty = true;
             if (now == Shade.Dark && page != clock) { Open(clock); clock.Idle = sleptOnClock = true; } // lets go of video, cameras and meters
             else if (now == Shade.Dim && page != clock && !page.FullScreen && Config.Current.IdleClockMinutes > 0) { Open(clock); clock.Idle = sleptOnClock = true; } // the screen saver
-            else if (now == Shade.Bright && sleptOnClock) { sleptOnClock = false; backAt = Now; if (page == clock && clock.Idle && !clock.Locked) Back(); }
+            else if (now == Shade.Bright && sleptOnClock) { sleptOnClock = false; if (Config.Current.IdleClockMinutes == 0 && page == clock && clock.Idle && !clock.Locked) Back(); } // otherwise it stays until the deck itself is used
             Lights();
         }
         if (Deck.Connected) rest.Step(Now, Deck.Send);
     }
+    /// The screen saver, by itself or asked for by a tap on the clock.
+    public void Save(bool asked = false) { if (page != clock) Open(clock); clock.Idle = true; clock.Asked = asked; dirty = true; }
     /// Things that happen without anyone touching the page.
     void Background()
     {
@@ -271,7 +274,8 @@ sealed class Engine : IDisposable
         if (show.Animated && (Now - shownAt >= show.Every - .001 || Now - turned.Max() < DialTime && Dials() is { } d && dials is not null && !d.SequenceEqual(dials))) Lights();
         if (Audio.State.Mic is { } m && m.Muted != micMuted) { micMuted = m.Muted; Lights(); }
         if (heldSince > 0 && Now - heldSince > .75) { int b = heldButton; heldSince = -1; heldButton = -1; Held(b); }
-        int idle = Config.Current.IdleClockMinutes; if (idle > 0 && page != clock && !page.FullScreen && Now - Math.Max(Math.Max(lastUse, backAt), rest.Watched) > idle * 60) { Open(clock); clock.Idle = true; }
+        int idle = Config.Current.IdleClockMinutes; if (idle > 0 && page != clock && !page.FullScreen && Now - lastUse > idle * 60) Save(); // only the deck counts here: the PC may well be in use, or play a video
+        if (clock.Asked && Now - lastUse > 60) { clock.Asked = false; dirty = true; }
     }
     public void PlayPause() { Media.PlayPause(); _ = Task.Delay(250).ContinueWith(_ => Media.Current()).Unwrap().ContinueWith(t => Toast(t.Status == TaskStatus.RanToCompletion && t.Result is { } k ? k.Title : "Play / pause")); }
     void Held(int button)

@@ -7,7 +7,7 @@ namespace Knobwave.Ui;
 sealed class ClockPage(Engine e) : Page(e)
 {
     public override string Name => "Clock"; public override bool FullScreen => true;
-    public bool Idle, Locked; double mediaAt; Track? track; int lastSecond = -1; readonly Saver saver = new(e); bool feeding;
+    public bool Idle, Locked, Asked; double mediaAt; Track? track; int lastSecond = -1; readonly Saver saver = new(e); bool feeding;
     static readonly int[] minutes = [5, 15, 25, 60];
     public override void Enter() { mediaAt = 0; }
     public override void Leave() { if (feeding) E.Data.Wanted = feeding = false; }
@@ -26,7 +26,7 @@ sealed class ClockPage(Engine e) : Page(e)
 
     public override void Paint(SKCanvas c)
     {
-        c.Clear(Draw.Bg); if (Saving) { saver.Paint(c, track); return; }
+        c.Clear(Draw.Bg); if (Saving) { saver.Paint(c, track, Asked); return; }
         var now = DateTime.Now; bool media = !Locked && track is not null; float y = Locked ? 270 : 180;
         c.Label(Local.BigClock(now), 400, y, 150, Draw.Text, true, SKTextAlign.Center);
         c.Label(now.ToString("dddd, MMMM d") + (E.Data.Temperature is { } t ? "   " + Local.Degrees(t) : ""), 400, y + 48, 26, Draw.Dim, false, SKTextAlign.Center);
@@ -44,7 +44,7 @@ sealed class ClockPage(Engine e) : Page(e)
     public override void Touch(TouchEvent t)
     {
         if (t.Phase != TouchPhase.Down) return; E.Redraw();
-        if (Idle || Locked) { if (Saving && saver.Takes(t.X, t.Y)) E.TakeOver(); else if (!Locked) E.Back(); return; }
+        if (Idle || Locked) { if (Saving && saver.Takes(t.X, t.Y)) E.TakeOver(); else if (Saving && Asked && Saver.Timers.Contains(t.X, t.Y)) Idle = Asked = false; else if (Saving && Asked && Saver.Lights.Contains(t.X, t.Y)) E.OpenLights(); else if (!Locked) E.Back(); return; }
         if (track is not null && E.Offer is not null && Offered.Contains(t.X, t.Y)) E.TakeOver();
         else if (track is not null && t.Y is > 260 and < 372 && t.X > 575) { if (t.X < 640) Media.Previous(); else if (t.X < 712) Media.PlayPause(); else Media.Next(); mediaAt = Engine.Now - 2.4; }
         else if (t.Y > 396) { if (t.X > 610) E.Back(); else if (t.X > 430) E.OpenLights(); else if (E.TimerEnds > 0) E.StartTimer(0); else E.StartTimer(minutes[Math.Clamp((t.X - 24) / 100, 0, 3)] * 60); }
