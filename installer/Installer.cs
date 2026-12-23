@@ -13,7 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
-[assembly: AssemblyTitle("Knobwave Setup")]
+[assembly: AssemblyTitle("Knobwave - AX310 Hub Setup")]
 [assembly: AssemblyProduct("Knobwave - AX310 Hub")]
 
 static class Installer
@@ -61,10 +61,10 @@ static class Installer
         static CheckBox Box(string s) { return new CheckBox { Text = s, AutoSize = true, Margin = new Padding(3, 5, 3, 5) }; }
         public Window(string dir)
         {
-            bool update = File.Exists(Path.Combine(dir, List)); Text = "Knobwave Setup"; Font = new Font("Segoe UI", 10); AutoScaleMode = AutoScaleMode.Dpi; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen; AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink; Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            bool update = File.Exists(Path.Combine(dir, List)); Text = "Knobwave - AX310 Hub Setup"; Font = new Font("Segoe UI", 10); AutoScaleMode = AutoScaleMode.Dpi; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen; AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink; Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             auto.Checked = !update || Starts; menu.Checked = start.Checked = true; where.Text = dir; where.Enabled = !update;
             var all = new TableLayoutPanel { AutoSize = true, ColumnCount = 1, Padding = new Padding(20), MinimumSize = new Size(500, 0) };
-            all.Controls.Add(new Label { Text = update ? "Update Knobwave" : "Install Knobwave", Font = new Font("Segoe UI Semibold", 16), AutoSize = true }); all.Controls.Add(new Label { Text = "Knobs, screen and lights of the AVerMedia Live Streamer AX310.", AutoSize = true, Margin = new Padding(3, 3, 3, 14) });
+            all.Controls.Add(new Label { Text = update ? "Update Knobwave - AX310 Hub" : "Install Knobwave - AX310 Hub", Font = new Font("Segoe UI Semibold", 16), AutoSize = true }); all.Controls.Add(new Label { Text = "Knobs, screen and lights of the AVerMedia Live Streamer AX310.", AutoSize = true, Margin = new Padding(3, 3, 3, 14) });
             all.Controls.Add(new Label { Text = "Folder", AutoSize = true }); all.Controls.Add(where); all.Controls.Add(auto); all.Controls.Add(menu); all.Controls.Add(clock); all.Controls.Add(start); all.Controls.Add(bar); all.Controls.Add(note);
             var go = new Button { Text = update ? "Update" : "Install", AutoSize = true, MinimumSize = new Size(110, 34), Anchor = AnchorStyles.Right }; all.Controls.Add(go); Controls.Add(all); AcceptButton = go; bool done = false;
             if (Build < 26100) note.Text = "Knobwave needs Windows 11 24H2 or newer. It may not start on this PC.";
