@@ -14,8 +14,11 @@ public interface ISmartHome
 /// Security page is showing. It is not an official API, so a redesign by Google can break it (Video/HomeScript.js).
 public sealed class GoogleHome : ISmartHome
 {
-    const string Url = "https://home.google.com/login"; public readonly WebPlayer Web; int users; bool opened; double sleptAt; string? camera;
-    public IReadOnlyList<Entity> Entities { get; private set; } = []; public bool Connected { get; private set; } public bool CameraLive { get; private set; } public string Ask { get; private set; } = "";
+    /// AX310_HOME: a folder with a stand-in page, for tests.
+    static readonly string Url = "https://home.google.com/" + (WebPlayer.StandIn is null ? "login" : "index.html"); public readonly WebPlayer Web; int users; bool opened; double sleptAt; string? camera;
+    public IReadOnlyList<Entity> Entities { get; private set; } = []; public bool Connected { get; private set; } public bool CameraLive { get; private set; } public string Note { get; private set; } = "";
+    /// What Google asks before it opens something: "pin", "confirm" or "other".
+    public sealed record Question(int Id, string Kind); public Question? Prompt { get; private set; } public Entity? Tapped { get; private set; }
     public bool SignedOut => Web.State?.Url.StartsWith("https://accounts.google.") == true || Web.State?.Url.Contains("home.google.com/") == true && Web.State.Url.Contains("/welcome");
     public string Status => Web.Error is { } x ? "Google Home: " + x : SignedOut ? "Sign in to Google Home on your PC" : "Opening Google Home…";
     public event Action? Changed;
@@ -48,7 +51,7 @@ public sealed class GoogleHome : ISmartHome
             return new Entity((string)d["id"]!, (string)d["name"]!, state, (string)d["room"]!, N(d["level"]), N(d["target"]), N(d["current"]), unit, kind == "cover" ? "garage" : (bool?)d["stream"] == true ? "stream" : "");
         }).Where(e => e.Available).ToList();
         if (was.Count == 0 && Entities.Count > 0) Log.Write($"google home: {Entities.Count} devices");
-        Ask = (string?)n["ask"] ?? ""; bool live = (bool?)n["camera"] ?? false; Connected = Entities.Count > 0;
+        Prompt = n["ask"] is JsonObject q ? new((int)q["id"]!, (string)q["kind"]!) : null; Note = (string?)n["note"] ?? ""; bool live = (bool?)n["camera"] ?? false; Connected = Entities.Count > 0;
         // The page was rebuilt (reload, sign-in): put the camera back.
         if (camera is not null && !live && Entities.Any(e => e.Name == camera && (e.Domain == "live" && e.State == "live" || e is { Domain: "camera", On: true, DeviceClass: "stream" }))) Js($"camera({JsonSerializer.Serialize(camera)})");
         CameraLive = live; Changed?.Invoke();
@@ -71,8 +74,9 @@ public sealed class GoogleHome : ISmartHome
     static string Q(Entity e) => JsonSerializer.Serialize(e.Id);
     double tappedAt = -100;
     /// Google put up a question (a PIN, a confirmation) in answer to a tap.
-    public bool NeedsAnswer => Ask != "" && Ui.Engine.Now - tappedAt < 6; public void Answered() => tappedAt = -100;
-    public void Tap(Entity e) { if (e.Domain == "climate") return; tappedAt = Ui.Engine.Now; Js($"tap({Q(e)})"); }
+    public bool NeedsAnswer => Prompt is not null && Ui.Engine.Now - tappedAt < 6; public void Answered() => tappedAt = -100;
+    public void Tap(Entity e) { if (e.Domain == "climate") return; Tapped = e; Prompt = null; Note = ""; tappedAt = Ui.Engine.Now; Js($"tap({Q(e)})"); }
+    public void Answer(string pin) { Prompt = null; Js($"reply({JsonSerializer.Serialize(pin)})"); } public void Cancel() { Prompt = null; Answered(); Js("cancel()"); }
     public void SetTarget(Entity e, double t) { if (e.Target is { } now) Js($"step({Q(e)},{(t > now ? 1 : -1)})"); }
     public void SetLevel(Entity e, double v) => Web.Drag(FormattableString.Invariant($"window.__gh&&__gh.drag({Q(e)},{Math.Clamp(v, .01, 1):0.###})"));
 }
