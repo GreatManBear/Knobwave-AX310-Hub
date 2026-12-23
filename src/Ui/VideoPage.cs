@@ -36,7 +36,7 @@ sealed class VideoPage(Engine e) : Page(e)
     void Moved() { moved = true; E.Wake(); }
     void Part() { if (pc is null) return; pc.Changed -= Moved; pc.Dispose(); pc = null; Shared = false; }
     /// Ends the video here, not on the PC.
-    void CloseHere() { Part(); E.Web.Open("about:blank"); ToPicker(); }
+    void CloseHere(bool leave = true) { Part(); E.Web.Open("about:blank"); ToPicker(); if (leave) E.Done(); }
     void Follow(PlayerState? s)
     {
         if (pc!.Gone) { CloseHere(); E.Toast("The video on your PC was closed"); return; }
@@ -82,7 +82,7 @@ sealed class VideoPage(Engine e) : Page(e)
             bool t = s is { Typing: true, Filled: false }; if (t != typing) { typing = t; keys.Reset(); changed = true; }
         }
         if (overlay) { changed = true; if (Engine.Now - overlayAt > 5 && !(Player && s!.Paused)) overlay = false; }
-        if (capture is { Closed: true }) { StopCapture(); if (mode == Mode.Mirror) { ToPicker(); message = "That window was closed"; return true; } }
+        if (capture is { Closed: true }) { StopCapture(); if (mode == Mode.Mirror) { ToPicker(); E.Done(); E.Toast("That window was closed"); return true; } }
         if (capture is null && Engine.Now >= retryAt)
         {
             retryAt = Engine.Now + .4; nint h = mode == Mode.Web ? (E.Web.Ready ? E.Web.CaptureHandle : 0) : target;
@@ -182,7 +182,7 @@ sealed class VideoPage(Engine e) : Page(e)
     void PaintBar(SKCanvas c) { c.DrawRect(0, 388, 800, 92, Draw.Fill(new SKColor(0x12, 0x14, 0x17, 0xEC))); Row(c, BarButtons); }
     public static void Row(SKCanvas c, (string Glyph, string Name, Action Do)[] b) { float w = 800f / b.Length; for (int i = 0; i < b.Length; i++) { c.Glyph(b[i].Glyph, w * (i + .5f), 420, 26, Draw.Text); c.Label(b[i].Name, w * (i + .5f), 461, 16, Draw.Text, false, SKTextAlign.Center); } }
 
-    void Out() { if (Shared) CloseHere(); else ToPicker(); }
+    void Out(bool leave) { if (Shared) CloseHere(leave); else ToPicker(); }
     void ToPicker() { StopCapture(); overlay = false; mode = Mode.Pick; listAt = 0; message = ""; scroll = 0; }
     void ToPc()
     {
@@ -202,7 +202,7 @@ sealed class VideoPage(Engine e) : Page(e)
     }
     void Show(bool on) { overlay = on; overlayAt = Engine.Now; E.Redraw(); }
     /// The Video button always steps out.
-    public override bool Reselect() { if (mode != Mode.Pick) Out(); return true; }
+    public override bool Reselect() { if (mode != Mode.Pick) Out(false); return true; }
 
     public override void Touch(TouchEvent t)
     {
@@ -217,7 +217,7 @@ sealed class VideoPage(Engine e) : Page(e)
         if (mode == Mode.Search) return;
         // Buttons act on touch-down: the deck reports a lift about a tenth of a second late.
         bool down = t.Phase == TouchPhase.Down;
-        if (down && (!Player || overlay || E.Web.State!.Ad) && t.X >= CornerX && t.Y < CornerH) { consumed = true; if (t.X >= 735) Out(); else Show(!overlay); E.Redraw(); return; }
+        if (down && (!Player || overlay || E.Web.State!.Ad) && t.X >= CornerX && t.Y < CornerH) { consumed = true; if (t.X >= 735) Out(true); else Show(!overlay); E.Redraw(); return; }
         if (consumed) return;
         if (Player && !E.Web.State!.Ad) TouchPlayer(t, down, E.Web.State);
         else if (overlay && downY >= 388) { if (down) { consumed = true; Press(BarButtons); } }

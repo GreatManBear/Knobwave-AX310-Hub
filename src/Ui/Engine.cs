@@ -196,8 +196,16 @@ sealed class Engine : IDisposable
     }
 
     public Page Page => page; public void Go(string name) { int i = Array.FindIndex(pages, p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)); if (i >= 0) Go(i); }
+    /// Where you were before the Video page. What is finished there goes back to it, so nobody is left on a page with nothing to do.
+    Page? cameFrom;
+    public void Done()
+    {
+        var (to, old) = (cameFrom ?? mixer, before); if (page == to) return;
+        if (pages.Contains(to)) Go(Array.IndexOf(pages, to)); else { Open(to); before = old; }
+    }
     public void Go(int i)
     {
+        if (pages[i] == video && page != video) cameFrom = page == clock && clock.Idle ? before : page;
         dirty = true; if (page == pages[i]) return;
         page.Leave(); page = pages[i]; page.Enter(); Lights();
     }
