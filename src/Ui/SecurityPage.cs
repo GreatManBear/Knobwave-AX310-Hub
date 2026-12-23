@@ -10,7 +10,7 @@ sealed class SecurityPage(Engine e) : Page(e)
     readonly SiteView site = new(e, e.Sites), raw = new(e, e.Google.Web, pauses: false); GoogleHome G => E.Google;
     WindowCapture? capture; int seen, camera; bool big; double retryAt, confirmAt; string confirm = ""; IReadOnlyList<Entity> last = []; string status = ""; bool live;
     static List<Site> Sites => Config.Current.SecuritySites;
-    public override string Name => "Security"; bool Browsing => site.Open || raw.Open; public override bool FullScreen => Browsing || big;
+    readonly PinPad pad = new(e); public override string Name => "Security"; bool Browsing => site.Open || raw.Open; public override bool FullScreen => Browsing || big || pad.Open;
     List<Entity> Cameras => G.Entities.Where(x => x.Domain == "live").Concat(G.Entities.Where(x => x.Domain == "camera")).ToList();
     static Site? Maker => Sites.FirstOrDefault();
     Entity? Chosen => Cameras is { Count: > 0 } c ? c[camera % c.Count] : null;
@@ -18,16 +18,17 @@ sealed class SecurityPage(Engine e) : Page(e)
     void ShowMaker() { if (Maker is not { } m) return; StopCapture(); big = false; G.ShowCamera(null); site.Show(m); }
     static bool Floodlight(Entity x) => x.Domain == "light" && x.Name == "Floodlight";
     List<Entity> Side => (HomeAssistant.Configured ? E.Home.Entities : G.Entities).Where(x => x.Sensitive || Floodlight(x)).OrderBy(x => x.Domain switch { "lock" => 0, "cover" => 1, "light" => 2, _ => 3 }).Take(4).ToList();
-    public override int WaitMs => site.Open ? site.WaitMs : raw.Open ? raw.WaitMs : confirm != "" ? 500 : capture is null && G.CameraLive ? 200 : 60000;
+    public override int WaitMs => site.Open ? site.WaitMs : raw.Open ? raw.WaitMs : pad.Open ? pad.WaitMs : confirm != "" ? 500 : capture is null && G.CameraLive ? 200 : 60000;
     public override void Enter() { G.Use(true); retryAt = 0; site.Enter(); raw.Enter(); }
-    public override void Leave() { StopCapture(); site.Leave(); raw.Close(); big = false; confirm = ""; G.Use(false); }
+    public override void Leave() { pad.Close(); StopCapture(); site.Leave(); raw.Close(); big = false; confirm = ""; G.Use(false); }
     void StopCapture() { capture?.Dispose(); capture = null; seen = 0; }
     public void ShowGoogle() { StopCapture(); G.ShowCamera(null); big = false; raw.Show(new Site("Google Home", "")); }
 
     public override bool Tick()
     {
         if (site.Open) return site.Tick(); if (raw.Open) return raw.Tick();
-        if (G.NeedsAnswer) { G.Answered(); ShowGoogle(); return true; }
+        if (pad.Open) return pad.Tick();
+        if (G.NeedsAnswer) { G.Answered(); if (!pad.Asked()) ShowGoogle(); return true; }
         bool c = !ReferenceEquals(last, G.Entities) || status != G.Status || live != G.CameraLive; last = G.Entities; status = G.Status; live = G.CameraLive;
         if (confirm != "" && Engine.Now - confirmAt > 4) { confirm = ""; c = true; }
         var chosen = Chosen; G.ShowCamera(Streams(chosen) ? chosen!.Name : null); bool ready = live && Streams(chosen);
@@ -43,7 +44,7 @@ sealed class SecurityPage(Engine e) : Page(e)
 
     public override void Paint(SKCanvas c)
     {
-        if (site.Open) { site.Paint(c); return; } if (raw.Open) { raw.Paint(c); return; }
+        if (site.Open) { site.Paint(c); return; } if (raw.Open) { raw.Paint(c); return; } if (pad.Open) { pad.Paint(c); return; }
         var cams = Cameras; var cam = Chosen;
         if (big) { if (seen > 0) capture?.Draw(c, false); VideoPage.PaintCorner(c, false); return; }
         c.Box(Picture, Draw.Panel, 14);
@@ -60,10 +61,10 @@ sealed class SecurityPage(Engine e) : Page(e)
         var side = Side; for (int i = 0; i < side.Count; i++) HomePage.PaintTile(c, Tile(i), side[i], confirm == side[i].Id, null);
         int n = 0, total = Links.Count(); foreach (var l in Links) { var r = Link(n++, total); c.Box(r, Draw.Raised); c.Label(l, r.MidX, r.MidY + 6, 17, Draw.Text, true, SKTextAlign.Center, r.Width - 12); }
     }
-    public override bool Reselect() { if (site.Open) site.Close(); else if (raw.Open) raw.Close(); else if (big) big = false; else return false; E.Redraw(); return true; }
+    public override bool Reselect() { if (site.Open) site.Close(); else if (raw.Open) raw.Close(); else if (pad.Open) pad.Close(); else if (big) big = false; else return false; E.Redraw(); return true; }
     public override void Touch(TouchEvent t)
     {
-        if (site.Open) { site.Touch(t); return; } if (raw.Open) { raw.Touch(t); return; }
+        if (site.Open) { site.Touch(t); return; } if (raw.Open) { raw.Touch(t); return; } if (pad.Open) { pad.Touch(t); return; }
         if (t.Phase != TouchPhase.Down) return; E.Redraw(); if (big) { big = false; return; }
         var cams = Cameras; if (Picture.Contains(t.X, t.Y))
         {
@@ -72,6 +73,7 @@ sealed class SecurityPage(Engine e) : Page(e)
         }
         var side = Side; for (int i = 0; i < side.Count; i++) if (Tile(i).Contains(t.X, t.Y))
             {   // these open the house or blind a camera, so a brush of the screen must not be enough
+                if (!HomeAssistant.Configured && pad.Offer(side[i])) { confirm = ""; return; }
                 if (side[i].Sensitive && confirm != side[i].Id) { confirm = side[i].Id; confirmAt = Engine.Now; } else { confirm = ""; ((ISmartHome)(HomeAssistant.Configured ? E.Home : G)).Tap(side[i]); } return;
             }
         int n = Links.Count(); for (int i = 0; i < n; i++) if (Link(i, n).Contains(t.X, t.Y)) { if (i == 0) ShowGoogle(); else ShowMaker(); return; }

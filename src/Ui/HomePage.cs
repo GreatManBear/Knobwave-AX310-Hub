@@ -5,21 +5,22 @@ namespace AX310Hub.Ui;
 /// Home Assistant tiles. Tap to switch, drag sideways to dim or change volume, use - and + on a thermostat.
 sealed class HomePage(Engine e) : Page(e)
 {
-    public override string Name => "Home";
+    readonly PinPad pad = new(e); public override string Name => "Home"; public override bool FullScreen => pad.Open; public override bool Reselect() { if (!pad.Open) return false; pad.Close(); return true; }
     IReadOnlyList<Entity> seen = []; string status = "", room = "", confirm = ""; double confirmAt; int scroll, scrollFrom, chips, chipsFrom, downX, downY; Entity? held; double level = -1; bool sliding;
     const int Cols = 3, TileH = 92, Gap = 8; const float TileW = 253; const int ListTop = 118;
     ISmartHome H => HomeAssistant.Configured ? E.Home : E.Google; bool google;
     public override void Enter() { google = !HomeAssistant.Configured; if (google) E.Google.Use(true); }
-    public override void Leave() { if (google) E.Google.Use(false); google = false; }
+    public override void Leave() { pad.Close(); if (google) E.Google.Use(false); google = false; }
     IEnumerable<Entity> All => H.Entities.Where(x => x.Domain != "live");
     List<string> Rooms => ["All", .. All.Select(x => x.Area).OfType<string>().Distinct().Order()];
     List<Entity> Shown => room == "" ? [.. All] : All.Where(x => x.Area == room).ToList();
-    public override int WaitMs => confirm != "" ? 500 : 60000;
+    public override int WaitMs => pad.Open ? pad.WaitMs : confirm != "" ? 500 : 60000;
     public override bool Tick()
     {
         bool c = !ReferenceEquals(seen, H.Entities) || status != H.Status; seen = H.Entities; status = H.Status;
         if (confirm != "" && Engine.Now - confirmAt > 4) { confirm = ""; c = true; }
-        if (google && E.Google.NeedsAnswer) E.AskGoogle();
+        if (pad.Open) return pad.Tick() || c;
+        if (google && E.Google.NeedsAnswer) { E.Google.Answered(); if (!pad.Asked()) E.AskGoogle(); c = true; }
         return c;
     }
     int MaxScroll => Math.Max(0, (Shown.Count + Cols - 1) / Cols * (TileH + Gap) - (480 - ListTop) + 8);
@@ -28,6 +29,7 @@ sealed class HomePage(Engine e) : Page(e)
 
     public override void Paint(SKCanvas c)
     {
+        if (pad.Open) { pad.Paint(c); return; }
         if (H.Entities.Count == 0)
         {
             c.Glyph(Icons.Home, 400, 140, 56, Draw.Accent); c.Label(H.Status, 400, 224, 26, Draw.Text, true, SKTextAlign.Center, 740);
@@ -60,6 +62,7 @@ sealed class HomePage(Engine e) : Page(e)
 
     public override void Touch(TouchEvent t)
     {
+        if (pad.Open) { pad.Touch(t); return; }
         if (t.Phase == TouchPhase.Down)
         {
             downX = t.X; downY = t.Y; scrollFrom = scroll; chipsFrom = chips; sliding = false; held = null; var l = Shown;
@@ -82,7 +85,7 @@ sealed class HomePage(Engine e) : Page(e)
             {
                 var r = Tile(Shown.FindIndex(x => x.Id == h.Id));
                 if (h is { Domain: "climate", Target: { } target } && downY > r.Top + 46) { if (downX < r.Left + 84) H.SetTarget(h, target - .5); else if (downX > r.Right - 84) H.SetTarget(h, target + .5); }
-                else if (h.Sensitive && confirm != h.Id) { confirm = h.Id; confirmAt = Engine.Now; } else { confirm = ""; H.Tap(h); }
+                else if (google && pad.Offer(h)) confirm = ""; else if (h.Sensitive && confirm != h.Id) { confirm = h.Id; confirmAt = Engine.Now; } else { confirm = ""; H.Tap(h); }
             }
         }
         sliding = false; held = null; E.Redraw();
