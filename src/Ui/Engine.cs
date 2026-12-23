@@ -1,9 +1,9 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using AX310Hub.Audio; using AX310Hub.Data; using AX310Hub.Deck; using AX310Hub.Video;
+using Sixdeck.Audio; using Sixdeck.Data; using Sixdeck.Deck; using Sixdeck.Video;
 using SkiaSharp;
-namespace AX310Hub.Ui;
+namespace Sixdeck.Ui;
 
 abstract class Page(Engine e)
 {
@@ -26,20 +26,23 @@ abstract class Page(Engine e)
 /// finished frames to a sender thread so drawing the next one overlaps with the USB transfer.
 sealed class Engine : IDisposable
 {
-    public readonly IDeck Deck; public readonly AudioService Audio; public readonly HubData Data; public readonly WebPlayer Web; public readonly ChromeLink Chrome; public readonly HomeAssistant Home; public readonly WebPlayer Sites; public readonly GoogleHome Google; readonly SecurityPage security;
+    public readonly IDeck Deck; public readonly AudioService Audio; public readonly HubData Data; public readonly WebPlayer Web; public readonly ChromeLink Chrome; public readonly HomeAssistant Home; public readonly WebPlayer Sites; public readonly GoogleHome Google;
     readonly ConcurrentQueue<Action> work = new(); readonly AutoResetEvent signal = new(false), send = new(false);
-    readonly Page[] pages; readonly VideoPage video; readonly MixerPage mixer; readonly Thread thread, sender; volatile bool stop, dirty = true; byte[]? pending;
+    Page[] pages; readonly VideoPage video; readonly MixerPage mixer; readonly Thread thread, sender; volatile bool stop, dirty = true; byte[]? pending;
     public readonly PaceStats Pace = new();
     readonly WindowsLighting windows = new();
-    Page page; bool headerTouch; double toastAt = -10; string? toastKey; string toastText = "";
+    Page page; bool headerTouch; double toastAt = -10, toastFor = 1.5; string? toastKey; string toastText = "";
     int frames; double drawMs;
-    const float TabW = 92; readonly ClockPage clock; Page? before; double lastUse = Now, heldSince = -1; int heldButton = -1; bool? micMuted; string lights = "";
+    readonly float[] tabEnds; double pressedAt = -1; bool pressing; int pressX, pressY; readonly ClockPage clock; Page? before; double lastUse = Now, heldSince = -1; int heldButton = -1; bool? micMuted; string lights = "";
     public static double Now => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
 
     public Engine(IDeck deck, AudioService audio, HubData data, WebPlayer web, ChromeLink chrome, HomeAssistant home, WebPlayer sites, GoogleHome google)
     {
         Deck = deck; Audio = audio; Data = data; Web = web; Chrome = chrome; Home = home; Sites = sites; Google = google; clock = new ClockPage(this);
-        pages = [mixer = new MixerPage(this), video = new VideoPage(this), new HubPage(this), new HomePage(this), security = new SecurityPage(this), new PcPage(this)];
+        pages = [mixer = new MixerPage(this), video = new VideoPage(this), new HubPage(this), new HomePage(this), new SecurityPage(this), new PcPage(this)];
+        pages = [.. pages.Where((p, i) => i < 3 || !Config.Current.HiddenTabs.Contains(p.Name, StringComparer.OrdinalIgnoreCase))];
+        float x = 4; tabEnds = [.. pages.Select(p => x += Math.Max(60, Draw.Measure(p.Name, 19, true) + 31))]; TabMids = [.. tabEnds.Select((end, i) => (int)((i == 0 ? 4 : tabEnds[i - 1]) + end) / 2)];
+        google.Said += s => Toast(s, 3); _ = Task.Run(WindowCapture.Warm);
         page = pages.FirstOrDefault(p => p.Name.Equals(Config.Current.StartPage, StringComparison.OrdinalIgnoreCase)) ?? pages[0];
         deck.Event += e => Post(() => Handle(e));
         audio.Changed += Wake; data.Changed += Wake; web.Changed += Wake; sites.Changed += Wake; google.Changed += Wake; chrome.Changed += Wake; home.Changed += Wake; Config.Changed += Redraw; windows.Changed += () => Post(Lights);
@@ -49,11 +52,21 @@ sealed class Engine : IDisposable
         thread = new Thread(Run) { IsBackground = true, Name = "ui" }; thread.Start();
     }
     public void Dispose() { Microsoft.Win32.SystemEvents.SessionSwitch -= OnSession; windows.Dispose(); stop = true; signal.Set(); thread.Join(2000); send.Set(); sender.Join(1000); }
+    /// The middle of each tab, for the tests.
+    public static int[] TabMids { get; private set; } = [];
     public void Wake() => signal.Set();
     public void Redraw() { dirty = true; signal.Set(); }
     /// Runs on the UI thread.
     public void Post(Action a) { work.Enqueue(a); signal.Set(); }
-    public void Toast(string text) => Post(() => { toastKey = null; toastText = text; toastAt = Now; dirty = true; });
+    public void Toast(string text, double seconds = 1.5) => Post(() => { toastKey = null; toastText = text; toastAt = Now; toastFor = seconds; dirty = true; });
+
+    // The smart homes in use. By itself: Home Assistant once it is connected, or else Google Home.
+    public bool UsesGoogle => Config.Current.SmartHome.ToLowerInvariant() switch { "google" or "both" => true, "homeassistant" => false, _ => !HomeAssistant.Configured };
+    bool UsesHa => HomeAssistant.Configured && !Config.Current.SmartHome.Equals("google", StringComparison.OrdinalIgnoreCase);
+    public IEnumerable<ISmartHome> Homes { get { if (UsesHa) yield return Home; if (UsesGoogle || !UsesHa) yield return Google; } }
+    public ISmartHome HomeOf(Entity x) => x.FromGoogle ? Google : Home;
+    public (object, object) ThingsStamp => (UsesHa ? Home.Entities : [], UsesGoogle ? Google.Entities : []); (object, object) stamp; List<Entity> things = [];
+    public List<Entity> Things { get { var now = ThingsStamp; if (now != stamp) { stamp = now; things = [.. Homes.SelectMany(h => h.Entities)]; } return things; } }
 
     double due; // when the next picture may leave for the deck
     void Send()
@@ -84,7 +97,8 @@ sealed class Engine : IDisposable
                 if (page.Tick()) dirty = true;
                 Background();
                 var clock = DateTime.Now; if (clock.Minute != minute) { minute = clock.Minute; dirty = true; }
-                double toastLeft = toastAt + 1.5 - Now; if (toastAt > 0 && toastLeft <= 0) { toastAt = -10; dirty = true; }
+                if (pressedAt > 0 && !pressing && Now - pressedAt >= .12) { pressedAt = -1; dirty = true; }
+                double toastLeft = toastAt + toastFor - Now; if (toastAt > 0 && toastLeft <= 0) { toastAt = -10; dirty = true; }
 
                 double gap = Volatile.Read(ref due) - cost - .003 - Now; // as late as possible, so the picture is fresh when it leaves
                 if (dirty && Deck.Connected && Volatile.Read(ref pending) is null && gap <= 0)
@@ -98,8 +112,8 @@ sealed class Engine : IDisposable
                     if (++frames % 5000 == 0) { Log.Write($"5000 frames, {drawMs / 5000:0.0} ms to draw each"); drawMs = 0; }
                 }
                 wait = Math.Min(page.WaitMs, (60 - clock.Second) * 1000 + 20);
-                if (heldSince > 0) wait = Math.Min(wait, 60); if (TimerEnds > 0) wait = Math.Min(wait, (int)Math.Clamp(TimerLeft * 1000 + 5, 1, 60000));
-                if (toastAt > 0) wait = Math.Min(wait, (int)(toastLeft * 1000) + 10);
+                if (pressedAt > 0 && !pressing) wait = Math.Min(wait, 60); if (heldSince > 0) wait = Math.Min(wait, 60); if (TimerEnds > 0) wait = Math.Min(wait, (int)Math.Clamp(TimerLeft * 1000 + 5, 1, 60000));
+                if (watched.Count > 0) wait = Math.Min(wait, 500); if (toastAt > 0) wait = Math.Min(wait, (int)(toastLeft * 1000) + 10);
                 if (dirty)
                 {
                     if (!Deck.Connected) wait = 1000;
@@ -139,13 +153,15 @@ sealed class Engine : IDisposable
             case KnobTurned k when ChannelFor(k.Knob) is { } ch: Audio.Change(ch.Key, k.Delta * Config.Current.VolumeStepPercent / 100f); VolumeToast(ch.Key); break;
             case KnobPushed k when ChannelFor(k.Knob) is { } ch: Audio.ToggleMute(ch.Key); VolumeToast(ch.Key); break;
             case TouchEvent t:
+                pressing = t.Phase != TouchPhase.Up; if (t.Phase == TouchPhase.Down) { pressX = t.X; pressY = t.Y; } else if (Math.Abs(t.X - pressX) + Math.Abs(t.Y - pressY) > 24) pressedAt = -1; if (t.Phase == TouchPhase.Down) pressedAt = Now; dirty = true;
                 if (t.Phase == TouchPhase.Down) headerTouch = !page.FullScreen && t.Y < 56;
-                if (headerTouch) { if (t.Phase == TouchPhase.Down && t.X >= TabW * pages.Length) Open(clock); else if (t.Phase == TouchPhase.Down) { int i = (int)(t.X / TabW); if (page == pages[i]) page.Reselect(); else Go(i); dirty = true; } }
+                if (headerTouch) { if (t.Phase == TouchPhase.Down && t.X >= tabEnds[^1] + 6) Open(clock); else if (t.Phase == TouchPhase.Down) { int i = Math.Max(0, Array.FindIndex(tabEnds, x => t.X < x)); if (t.X >= tabEnds[^1]) i = pages.Length - 1; if (page == pages[i]) page.Reselect(); else Go(i); dirty = true; } }
                 else page.Touch(t);
                 break;
         }
     }
 
+    public Page Page => page; public void Go(string name) { int i = Array.FindIndex(pages, p => p.Name == name); if (i >= 0) Go(i); }
     public void Go(int i)
     {
         dirty = true; if (page == pages[i]) return;
@@ -163,9 +179,27 @@ sealed class Engine : IDisposable
     /// Zero cancels.
     public void StartTimer(double seconds) { TimerEnds = seconds > 0 ? Now + seconds : -1; dirty = true; }
 
+    readonly List<(Entity Item, bool Want, int No, double At)> watched = [];
+    /// Follows a lock, door or alarm that was pressed, whatever page is open, and says how it ended.
+    public void Watch(Entity x, bool want, int no) { watched.RemoveAll(w => w.Item.Id == x.Id); watched.Add((x, want, no, Now)); dirty = true; }
+    string? Outcome(Entity x, bool want, int no, double at)
+    {
+        var last = HomeOf(x).Last; var how = last?.No == no ? last.Reply : Reply.Sent; string note = last?.No == no ? last.Note : ""; var now = HomeOf(x).Entities.FirstOrDefault(y => y.Id == x.Id);
+        if (how == Reply.Sending) return Now - at < 25 ? null : x.Name + ": no answer";
+        if (how is Reply.Pin or Reply.Wrong) return x.Name + ": wrong PIN"; if (how == Reply.Blocked) return "Too many tries. Wait a while.";
+        if (how is Reply.Failed or Reply.Yes) return $"{x.Name}: {(note == "" ? "did not work" : note)}";
+        if (now?.Is(want) == true) return $"{x.Name}: {now.Words.ToLowerInvariant()}";
+        return how == Reply.Quiet || Now - at > 100 ? x.Name + " has not reported back" : null;
+    }
+    void Announce()
+    {
+        for (int i = watched.Count - 1; i >= 0; i--) { var (x, want, no, at) = watched[i]; if (Outcome(x, want, no, at) is { } say) { watched.RemoveAt(i); Toast(say, 4); } }
+    }
+
     /// Things that happen without anyone touching the page.
     void Background()
     {
+        Announce();
         if (TimerEnds > 0 && Now >= TimerEnds) { TimerEnds = -1; flashUntil = Now + 8; Toast("Time is up"); System.Media.SystemSounds.Exclamation.Play(); Lights(); }
         if (flashUntil > 0 && Now > flashUntil) { flashUntil = -1; Lights(); }
         if (Audio.State.Mic is { } m && m.Muted != micMuted) { micMuted = m.Muted; Lights(); }
@@ -186,8 +220,6 @@ sealed class Engine : IDisposable
             default: try { Process.Start(new ProcessStartInfo(what) { UseShellExecute = true }); } catch (Exception e) { Toast("Could not open that"); Log.Write("hold action: " + e.Message); } break;
         }
     }
-    /// Google wants a PIN or a yes: show its own page for that.
-    public void AskGoogle() { Google.Answered(); Post(() => { Go(Array.IndexOf(pages, security)); security.ShowGoogle(); }); }
     public void PlayOnDeck(string url, double time) { Go(1); video.Play(url, time); }
     /// Hotkey: move what Chrome is playing, or open the copied link.
     public void SendToDeck() => Post(() => { if (Chrome.Now is { } n) { _ = Media.PauseChrome(); PlayOnDeck(n.Url, n.Position); } else { Go(1); video.OpenCopied(); } });
@@ -216,7 +248,7 @@ sealed class Engine : IDisposable
         var s = Audio.State; if (knob == 0) return s.Mic; if (knob == 1) return s.Master;
         int i = mixer.First + knob - 2; return i < s.Apps.Count ? s.Apps[i] : null;
     }
-    void VolumeToast(string key) { if (page == mixer) return; toastKey = key; toastAt = Now; dirty = true; }
+    void VolumeToast(string key) { if (page == mixer) return; toastKey = key; toastAt = Now; toastFor = 1.5; dirty = true; }
 
     void Paint(SKCanvas c)
     {
@@ -226,18 +258,22 @@ sealed class Engine : IDisposable
         {
             for (int i = 0; i < pages.Length; i++)
             {
-                bool on = page == pages[i]; float mid = TabW * (i + .5f);
-                c.Label(pages[i].Name, mid, 36, 20, on ? Draw.Text : Draw.Dim, on, SKTextAlign.Center);
+                bool on = page == pages[i]; float mid = TabMids[i];
+                c.Label(pages[i].Name, mid, 36, 19, on ? Draw.Text : Draw.Dim, on, SKTextAlign.Center);
                 if (on) c.Box(new SKRect(mid - 28, 48, mid + 28, 52), Draw.Accent, 2);
             }
-            c.Label((Data.Temperature is { } t ? $"{t:0}°   " : "") + DateTime.Now.ToString("h:mm tt"), 784, 36, 20, Draw.Dim, false, SKTextAlign.Right);
+            string time = DateTime.Now.ToString("t"); c.Label(time, 788, 36, 19, Draw.Text, true, SKTextAlign.Right); float left = 788 - Draw.Measure(time, 19, true) - 12;
+            string date = Local.Day(DateTime.Now); c.Label(date, left, 36, 17, Draw.Dim, false, SKTextAlign.Right); left -= Draw.Measure(date, 17, false) + 12;
+            if (Data.Temperature is { } t && Local.Degrees(t) is var deg && left - Draw.Measure(deg, 17, false) > tabEnds[^1] + 4) c.Label(deg, left, 36, 17, Draw.Dim, false, SKTextAlign.Right);
         }
-        if (toastAt > 0) PaintToast(c);
+        // The spot under the finger lights up at once, also where the action itself waits for the finger to lift.
+        if (pressedAt > 0 && (pressing || Now - pressedAt < .12)) c.DrawCircle(pressX, pressY, 38, Draw.Fill(SKColors.White.WithAlpha(0x24)));
+        if (toastAt > 0) { c.Save(); if (page.FullScreen) c.Translate(0, -90); PaintToast(c); c.Restore(); } // clear of a page's own buttons
     }
     void PaintToast(SKCanvas c)
     {
         var s = Audio.State; var r = new SKRect(200, 380, 600, 456);
-        if (toastKey is null) { c.Box(r, new SKColor(0x1D, 0x20, 0x25, 0xF0), 16); c.Label(toastText, 400, 426, 20, Draw.Text, true, SKTextAlign.Center, 370); return; }
+        if (toastKey is null) { c.Box(new SKRect(198, 378, 602, 458), Draw.Accent, 18); c.Box(r, new SKColor(0x1D, 0x20, 0x25), 16); c.Label(toastText, 400, 426, 20, Draw.Text, true, SKTextAlign.Center, 370); return; }
         var ch = toastKey == "mic" ? s.Mic : toastKey == "master" ? s.Master : s.Apps.FirstOrDefault(a => a.Key == toastKey);
         if (ch is null) return;
         c.Box(r, new SKColor(0x1D, 0x20, 0x25, 0xF0), 16);

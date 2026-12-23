@@ -1,7 +1,7 @@
 using System.Diagnostics;
-using AX310Hub.Data; using AX310Hub.Deck;
+using Sixdeck.Data; using Sixdeck.Deck;
 using SkiaSharp;
-namespace AX310Hub.Ui;
+namespace Sixdeck.Ui;
 
 /// What the deck shows when the hub is not there to draw. The deck cannot run anything itself, but it keeps the last
 /// picture it was sent for as long as it has power, so the hub leaves one behind.
@@ -44,8 +44,8 @@ static class Standby
     public static byte[] SignIn(HubData d) => Render(c =>
     {
         Scene(c); var now = DateTime.Now;
-        c.Label(now.ToString("h:mm"), 400, 216, 150, Draw.Text, true, SKTextAlign.Center);
-        c.Label(now.ToString("dddd, MMMM d") + (d.Temperature is { } t ? $"   {t:0}°" : ""), 400, 264, 26, Draw.Text, false, SKTextAlign.Center);
+        c.Label(Local.BigClock(now), 400, 216, 150, Draw.Text, true, SKTextAlign.Center);
+        c.Label(now.ToString("dddd, MMMM d") + (d.Temperature is { } t ? "   " + Local.Degrees(t) : ""), 400, 264, 26, Draw.Text, false, SKTextAlign.Center);
         var q = d.Watch.Take(4).ToList();
         for (int i = 0; i < q.Count; i++)
         {
@@ -57,13 +57,13 @@ static class Standby
 
     static bool Running(string name, Func<int, bool> session) { bool any = false; foreach (var p in Process.GetProcessesByName(name)) using (p) try { any |= session(p.SessionId); } catch (InvalidOperationException) { } return any; }
     /// The sign-in clock below, which must let go of the deck before the hub takes it.
-    public static bool SignInClockRunning => Process.GetCurrentProcess().SessionId != 0 && Running("AX310Hub", s => s == 0);
+    public static bool SignInClockRunning => Process.GetCurrentProcess().SessionId != 0 && Running("Sixdeck", s => s == 0);
 
     /// Runs before anyone has signed in, from a scheduled task that uses the owner's account without admin rights.
     /// It shows nothing private, and leaves as soon as the real hub starts.
     public static void SignInClock()
     {
-        static bool Hub() => Running("AX310Hub", s => s != 0);
+        static bool Hub() => Running("Sixdeck", s => s != 0);
         for (int i = 0; i < 30 && Hub(); i++) Thread.Sleep(1000); // signing out: the old hub is still closing
         if (Hub()) return;
         Log.Write("sign-in clock started");
@@ -71,7 +71,7 @@ static class Standby
         while (!Hub())
         {
             // Signed in, but the hub was not set to start: leave the picture and stop.
-            if (Running("explorer", s => s != 0)) { if (desktop < 0) desktop = Engine.Now; else if (Engine.Now - desktop > 60) { deck.Rest(Picture("AX310 Hub is closed")); break; } } else desktop = -1;
+            if (Running("explorer", s => s != 0)) { if (desktop < 0) desktop = Engine.Now; else if (Engine.Now - desktop > 60) { deck.Rest(Picture("Sixdeck is closed")); break; } } else desktop = -1;
             if (!deck.Connected) { lit = false; minute = -1; }
             else
             {

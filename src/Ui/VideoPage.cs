@@ -1,7 +1,7 @@
 using System.Diagnostics;
-using AX310Hub.Deck; using AX310Hub.Video;
+using Sixdeck.Deck; using Sixdeck.Video;
 using SkiaSharp;
-namespace AX310Hub.Ui;
+namespace Sixdeck.Ui;
 
 /// Video on the deck: the built-in player with its own touch controls, or any window on the PC.
 sealed class VideoPage(Engine e) : Page(e)

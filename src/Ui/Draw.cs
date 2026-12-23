@@ -1,5 +1,5 @@
 using SkiaSharp;
-namespace AX310Hub.Ui;
+namespace Sixdeck.Ui;
 
 static class Draw
 {
@@ -69,6 +69,6 @@ static class Draw
 }
 static class Icons
 {
-    public const string Play = "\uE768", Mute = "\uE74F", Volume = "\uE767", Mic = "\uE720", MicOff = "\uEC54", Home = "\uE80F", Camera = "\uE714", Back = "\uE72B", Link = "\uE71B", Full = "\uE740",
-        Apps = "\uE71D", Window = "\uE737", Refresh = "\uE72C", Next = "\uE76C", Prev = "\uE76B", Fit = "\uE9A6", Globe = "\uE774", Close = "\uE711", Down = "\uE70D", Check = "\uE73E", Search = "\uE721", Pause = "\uE769", Skip = "\uE893", Captions = "\uE7F0", Keyboard = "\uE765", Pc = "\uE7F4", Lock = "\uE72E", More = "\uE712", Bulb = "\uEA80", Thermo = "\uE9CA", Unlock = "\uE785", PowerGlyph = "\uE7E8", Previous = "\uE892", View = "\uE7B3", Snip = "\uE7A8", Moon = "\uE708", Hide = "\uED1A", Delete = "\uE750", Speed = "\uEC4A", Card = "\uE8C7";
+    public const string Reply = "\uE8BD", Play = "\uE768", Mute = "\uE74F", Volume = "\uE767", Mic = "\uE720", MicOff = "\uEC54", Home = "\uE80F", Camera = "\uE714", Back = "\uE72B", Link = "\uE71B", Full = "\uE740",
+        Apps = "\uE71D", Window = "\uE737", Refresh = "\uE72C", Next = "\uE76C", Prev = "\uE76B", Fit = "\uE9A6", Globe = "\uE774", Close = "\uE711", Down = "\uE70D", Check = "\uE73E", Search = "\uE721", Pause = "\uE769", Skip = "\uE893", Captions = "\uE7F0", Keyboard = "\uE765", Pc = "\uE7F4", Lock = "\uE72E", More = "\uE712", Bulb = "\uEA80", Thermo = "\uE9CA", Unlock = "\uE785", PowerGlyph = "\uE7E8", Previous = "\uE892", View = "\uE7B3", Snip = "\uE7A8", Moon = "\uE708", Hide = "\uED1A", Delete = "\uE750", Speed = "\uEC4A", Card = "\uE8C7", Tv = "\uE7F4", Shield = "\uEA18", Robot = "\uE99A", Fan = "\uE9F5", Gauge = "\uE9D9";
 }

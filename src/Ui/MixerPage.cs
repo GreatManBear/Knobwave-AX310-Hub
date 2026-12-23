@@ -1,6 +1,6 @@
-using AX310Hub.Audio; using AX310Hub.Deck;
+using Sixdeck.Audio; using Sixdeck.Deck;
 using SkiaSharp;
-namespace AX310Hub.Ui;
+namespace Sixdeck.Ui;
 
 /// Mic and master stay on the left; the apps beside them slide under your finger. Drag up or down to set a level,
 /// sideways to scroll, tap the bottom to mute, and tap the Mic or Master icon to choose the device.

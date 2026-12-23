@@ -1,7 +1,7 @@
 using System.Diagnostics;
-using AX310Hub.Data; using AX310Hub.Deck;
+using Sixdeck.Data; using Sixdeck.Deck;
 using SkiaSharp;
-namespace AX310Hub.Ui;
+namespace Sixdeck.Ui;
 
 /// Load, clocks, power and temperature, with power plan, GPU limit and quick actions underneath.
 sealed class PcPage : Page

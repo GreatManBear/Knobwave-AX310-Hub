@@ -1,6 +1,6 @@
-using AX310Hub.Deck; using AX310Hub.Video;
+using Sixdeck.Deck; using Sixdeck.Video;
 using SkiaSharp;
-namespace AX310Hub.Ui;
+namespace Sixdeck.Ui;
 
 public sealed record Site(string Name, string Url);
 
