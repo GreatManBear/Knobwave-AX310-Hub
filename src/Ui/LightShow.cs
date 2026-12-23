@@ -7,11 +7,10 @@ public sealed record Dial(float Level, bool Muted, SKColor Colour);
 /// What the lights should do right now. Page is the button that belongs to the current page, or -1.
 public sealed record LightWish(int Page, bool Muted, bool Flash, double Time, float Sound, (bool On, SKColor? Colour, int Effect, int Speed) Windows, SKColor[]? Own = null, Dial?[]? Dials = null);
 
-/// Works out every light and sends only what changed. The strip runs its effects by itself. For Wave and Ripple each
-/// light of a ring gets a fade of its own, a little later than the one before it: the deck then keeps the wave going
-/// round every knob and nothing more has to be sent. Everything else is made here with new colours. The deck takes one
-/// order at a time, 25 ms apart, so the lights take turns and a knob in your hand goes first. No hardware in here, so
-/// it is tested on its own.
+/// Works out every light and hands out the orders for the deck one at a time, most urgent first. The deck runs the wave by
+/// itself: all 96 lights have a place in it, laid out so that a whole rainbow turns inside each dial while one long one runs along the
+/// strip. Lights that show something else, like the ring of a knob in your hand, give up their place until they are done.
+/// No hardware in here, so it is tested on its own.
 public sealed class LightShow
 {
     public static readonly string[] StripEffects = ["Wave", "Steady", "Pulse", "Blink", "Rainbow pulse", "Rainbow blink", "Music", "Windows", "Off", "Leave as is"],
@@ -21,87 +20,159 @@ public sealed class LightShow
     public static bool HasColour(string effect) => effect is "Page" or "Steady" or "Pulse" or "Blink" or "Music" or "Ripple";
     public static bool Moves(string effect) => effect is not ("Page" or "Steady" or "Off" or "Leave as is" or "Windows");
 
-    /// Four buttons, six whole rings, the strip, then the sixty ring lights one by one.
-    public const int Rings = 4, Strips = 10, Lights = 11, Count = 71;
-    /// Seconds the deck needs for one order, and between two steps of a fade.
-    public const double Turn = .026, Step = .12;
-    readonly byte[]?[] sent = new byte[Count][], want = new byte[Count][]; readonly byte[]?[] waves = new byte[4][]; int next; double ready; float level;
-    /// True while something has to be redrawn all the time, or lights are still waiting for their turn.
+    // ---- The wave: 96 places, coloured as three times the same rainbow. The strip has the first 32 and runs on alone while others change.
+    const int Places = 96, Period = 32;
+    static readonly int[] around = [0, 1, 3, 2]; // the buttons, clockwise
+    static readonly byte[] home = Homes(); static readonly int[] order = [.. Enumerable.Range(0, 32).Select(n => n * 13 % 32), .. Enumerable.Range(0, 64).Select(n => 32 + n * 37 % 64)]; // spread out, so a change of colour fades in everywhere at once
+    static byte[] Homes()
+    {
+        var all = new byte[Places]; int[] shift = [0, 2, 3, 5, 7, 8]; // the rings do not all start with the same colour
+        for (int i = 0; i < Period; i++) all[i] = Protocol.StripLight(i);
+        for (int i = 0; i < 4; i++) all[71 + i * 8] = Protocol.ButtonLight(around[i]);
+        var free = Enumerable.Range(Period, 64).Where(i => i < 71 || (i - 71) % 8 != 0).OrderBy(i => i % Period).ThenBy(i => i);
+        var lights = Enumerable.Range(0, 60).OrderBy(n => ((n % 10 + shift[n / 10]) % 10 * 3.2 + n / 10 * .533) % Period).Select(n => Protocol.RingLight(n / 10, n % 10));
+        foreach (var (place, light) in free.Zip(lights)) all[place] = light; return all;
+    }
+    /// Lights by number: 0-59 rings, 60-63 buttons, 64-95 strip.
+    static readonly int[] ringOf = [.. Enumerable.Range(0, 60).Select(n => Enumerable.Range(0, 6).First(r => Enumerable.Range(0, 10).Any(k => Protocol.RingLight(r, k) == n)))];
+    static int Group(int light) => light < 60 ? ringOf[light] : light < 64 ? 6 : 7;
+
+    /// Seconds between two steps of a fade.
+    public const double Step = .12;
+    readonly object gate = new(); readonly bool[] waving = new bool[8]; // the six rings, the buttons, the strip
+    readonly (byte Light, SKColor Colour)[] places = new (byte, SKColor)[Places]; readonly (byte Light, SKColor Colour)?[] had = new (byte, SKColor)?[Places]; // wanted, and on the deck
+    (bool Run, int Count, int Speed)? engine; int at = -1, speed = 1; bool leave, odd; string laid = "";
+    // ---- Everything else: what each should get, and what it got. Rings: the ten lights, and a last one that is partly lit.
+    byte[]? strip, stripHad; readonly byte[]?[] buttons = new byte[4][], buttonsHad = new byte[4][], rings = new byte[6][], ringsHad = new byte[6][], tips = new byte[6][], tipsHad = new byte[6][], fades = new byte[60][], fadesHad = new byte[60][];
+    readonly bool[] dial = new bool[6]; readonly double[] again = new double[6]; float level;
+    /// True while something has to be worked out all the time.
     public bool Animated { get; private set; } public bool Listens { get; private set; }
+
     /// After a reconnect nothing is known about the deck.
-    public void Reset() => Array.Clear(sent);
+    public void Reset() { lock (gate) { engine = null; at = -1; stripHad = null; Array.Clear(had); foreach (var x in new[] { buttonsHad, ringsHad, tipsHad, fadesHad }) Array.Clear(x); } }
+    /// At every click the deck paints over the ring by itself, so it needs its lights again: at once, and once more in case the two crossed.
+    public void Turned(int knob, double time) { lock (gate) { Forget(knob); again[knob] = time + .09; } }
+    void Forget(int ring) { ringsHad[ring] = tipsHad[ring] = null; Array.Clear(fadesHad, ring * 10, 10); }
 
     /// Every state a fade goes through at this speed, from dark to bright and back, the way the deck counts it.
-    static readonly (int Step, bool Up)[][] fades = [.. Enumerable.Range(0, 5).Select(Fades)];
-    static (int, bool)[] Fades(int speed)
+    static readonly (int Step, bool Up)[][] states = [.. Enumerable.Range(0, 5).Select(States)];
+    static (int, bool)[] States(int speed)
     {
         var all = new List<(int, bool)> { (0, true) }; if (speed == 0) return [.. all]; int at = 0; bool up = true;
         while (true) { at += up ? speed : -speed; if (at >= 19) (at, up) = (19, false); else if (at <= 0) return [.. all]; all.Add((at, up)); }
     }
     static int FadeSpeed(int speed) => speed switch { < 5 => 1, < 8 => 2, < 10 => 3, _ => 4 };
-    /// A fade order is kept as [light, speed, place in the wave of 60, colours, r, g, b] until its turn: where it has to begin depends on when it is sent.
-    static byte[] Wish(byte light, int speed, int place, bool colours, SKColor c) => [light, (byte)FadeSpeed(speed), (byte)(place % 60), (byte)(colours ? 1 : 0), c.Red, c.Green, c.Blue];
+    /// A fade is kept as [light, speed, place in the ripple of 60, r, g, b] until its turn: where it has to begin depends on when it is sent.
     static byte[] Begin(byte[] f, double time)
     {
-        var all = fades[f[1]]; long now = (long)(time / Step) - f[2] * all.Length / 60; var (step, up) = all[(int)((now % all.Length + all.Length) % all.Length)];
-        return Protocol.Fade(f[0], f[1], step, up, f[3] == 1, f[4], f[5], f[6]);
+        var all = states[f[1]]; long now = (long)(time / Step) - f[2] * all.Length / 60; var (step, up) = all[(int)((now % all.Length + all.Length) % all.Length)];
+        return Protocol.Fade(f[0], f[1], step, up, f[3], f[4], f[5]);
     }
 
-    static readonly int[] around = [0, 1, 3, 2]; // the buttons, clockwise
     public static SKColor Dim(SKColor c, double k) => new((byte)(c.Red * k), (byte)(c.Green * k), (byte)(c.Blue * k));
     public static SKColor Colour(string s, SKColor theme) => s != "" && SKColor.TryParse(s, out var c) ? c : theme;
     static SKColor Hue(double turns) => SKColor.FromHsv((float)((turns - Math.Floor(turns)) * 360), 100, 100);
+    static byte[] Strip(byte effect, int speed, SKColor c) => Protocol.Block(Protocol.StripBlock, 32, effect, FadeSpeed(speed), c.Red, c.Green, c.Blue);
     static byte[] Ring(int i, SKColor c, int lit = 10) => Protocol.Ring(i, lit, c.Red, c.Green, c.Blue);
+    static bool Same(byte[]? a, byte[]? b) => a is null ? b is null : b is not null && a.AsSpan().SequenceEqual(b);
 
-    public void Update(LightWish w, Config g, SKColor theme, Action<byte[]> send)
+    /// Works out what every light should do. Next then has the orders.
+    public void Update(LightWish w, Config g, SKColor theme)
     {
-        string strip = Known(g.LightStrip, StripEffects), buttons = Known(g.ButtonLights, ButtonEffects), rings = Known(g.RingLights, RingEffects);
-        double bright = g.LightBrightness / 100.0, rate = .03 + g.LightSpeed * .025 /* turns a second */; int speed = g.LightSpeed, speedOf = speed; SKColor stripColour = Colour(g.StripColour, theme);
-        if (strip == "Windows") { (strip, stripColour, speed) = !w.Windows.On ? ("Off", stripColour, speed) : (w.Windows.Effect switch { 0 => "Steady", 1 => "Pulse", _ => "Wave" }, w.Windows.Colour ?? theme, w.Windows.Speed); }
-        level = Math.Max(w.Sound, level * .72f); double beat = .06 + .94 * Math.Sqrt(Math.Clamp(level, 0, 1)), breath = .1 + .9 * (.5 - .5 * Math.Cos(w.Time * rate * 4 * Math.PI));
-        bool own = w.Own is not null, turning = w.Dials?.Any(d => d is not null) == true; Listens = !own && (buttons == "Music" || rings == "Music" || strip == "Music");
-        bool moving = !own && (buttons is "Pulse" or "Music" || rings is "Drift" or "Rainbow" or "Pulse" or "Music" || strip == "Music");
+        lock (gate)
+        {
+            string stripMode = Known(g.LightStrip, StripEffects), buttonMode = Known(g.ButtonLights, ButtonEffects), ringMode = Known(g.RingLights, RingEffects);
+            double bright = g.LightBrightness / 100.0, rate = .03 + g.LightSpeed * .025 /* turns a second */; int stripSpeed = speed = g.LightSpeed; SKColor stripColour = Colour(g.StripColour, theme);
+            if (stripMode == "Windows") { (stripMode, stripColour, stripSpeed) = !w.Windows.On ? ("Off", stripColour, speed) : (w.Windows.Effect switch { 0 => "Steady", 1 => "Pulse", _ => "Wave" }, w.Windows.Colour ?? theme, w.Windows.Speed); }
+            level = Math.Max(w.Sound, level * .72f); double beat = .06 + .94 * Math.Sqrt(Math.Clamp(level, 0, 1)), breath = .1 + .9 * (.5 - .5 * Math.Cos(w.Time * rate * 4 * Math.PI));
+            bool own = w.Own is not null, red = w.Muted && g.RedWhenMuted; Listens = !own && (buttonMode == "Music" || ringMode == "Music" || stripMode == "Music"); leave = stripMode == "Leave as is" && !own && !red && !w.Flash;
+            Animated = w.Dials?.Any(d => d is not null) == true || !own && (buttonMode is "Pulse" or "Music" || ringMode is "Drift" or "Rainbow" or "Pulse" or "Music" || stripMode == "Music");
 
-        SKColor b = Colour(g.ButtonColour, theme), r = Colour(g.RingColour, theme);
-        for (int i = 0; i < 4; i++)
-        {
-            var c = own ? w.Own![i] : Dim(buttons switch { "Page" => i == w.Page ? b : Dim(b, .125), "Pulse" => Dim(b, breath), "Music" => Dim(b, beat), "Off" => SKColors.Black, _ => b }, bright);
-            want[i] = Protocol.ButtonColour(i, c.Red, c.Green, c.Blue);
-        }
-        // Wave goes round the four buttons, with the one of the open page the brightest. All four start together, or their colours would not match.
-        if (!own && buttons == "Wave")
-        {
-            for (int i = 0; i < 4; i++) want[i] = Wish(Protocol.ButtonLight(i), speedOf, Array.IndexOf(around, i) * 15, true, Dim(SKColors.White, (w.Page < 0 || i == w.Page ? 1 : .3) * bright));
-            for (int i = 0; i < 4; i++) if (waves[i] is null || !waves[i]!.AsSpan().SequenceEqual(want[i])) { Array.Clear(sent, 0, 4); Array.Copy(want, waves, 4); break; }
-        }
-        else Array.Clear(waves);
-        for (int i = 0; i < 6; i++)
-            want[Rings + i] = w.Dials?[i] is { } d ? Ring(i, d.Muted ? SKColors.Red : Dim(d.Colour, Math.Max(.4, bright)), d.Level <= .004f ? 0 : Math.Clamp((int)Math.Round(d.Level * 10), 1, 10))
-                : own ? Ring(i, w.Own![4])
-                : rings is "Wave" or "Ripple" ? null!
-                : Ring(i, Dim(rings switch { "Drift" => Hue(w.Time * rate - i / 8.0), "Rainbow" => Hue(w.Time * rate), "Pulse" => Dim(r, breath), "Music" => Dim(r, beat), "Off" => SKColors.Black, _ => r }, bright));
-        for (int i = 0; i < 6; i++) for (int k = 0; k < 10; k++)
-            want[Lights + i * 10 + k] = want[Rings + i] is not null ? null! : Wish(Protocol.RingLight(i, k), speedOf, k * 6 + i * 10, rings == "Wave", Dim(rings == "Wave" ? SKColors.White : r, bright));
-        var s = Dim(stripColour, bright); var white = Dim(SKColors.White, bright);
-        want[Strips] = w.Flash ? Strip(Protocol.Blinking, 8, theme) : strip == "Leave as is" && !own ? null! : w.Muted && g.RedWhenMuted ? Strip(Protocol.Solid, 0, SKColors.Red) : own ? Strip(Protocol.Solid, 0, w.Own![5]) : strip switch
-        {
-            "Wave" => Strip(Protocol.Rainbow, speed, white), "Rainbow pulse" => Strip(Protocol.RainbowPulse, speed, white), "Rainbow blink" => Strip(Protocol.RainbowBlink, speed, white),
-            "Pulse" => Strip(Protocol.Pulsing, speed, s), "Blink" => Strip(Protocol.Blinking, speed, s), "Music" => Strip(Protocol.Solid, 0, Dim(s, beat)), "Off" => Strip(Protocol.Solid, 0, SKColors.Black), _ => Strip(Protocol.Solid, 0, s),
-        };
+            // Who rides along in the wave.
+            for (int i = 0; i < 6; i++) waving[i] = !own && ringMode == "Wave" && w.Dials?[i] is null;
+            waving[6] = !own && buttonMode == "Wave"; waving[7] = !own && !w.Flash && !red && stripMode == "Wave"; Lay(bright);
 
-        if (Waits(Strips)) Put(Strips); // the strip has a register of its own
-        ready = Math.Max(ready, w.Time - 2 * Turn); int room = (int)Math.Floor((w.Time - ready) / Turn + 1.001); // time not used is kept for a moment
-        void Take(int i) { if (room > 0 && Waits(i)) { Put(i); room--; ready += Turn; } }
-        if (w.Dials is not null) for (int i = 0; i < 6; i++) if (w.Dials[i] is not null) Take(Rings + i);
-        for (int k = 0; k < Strips && room > 0; k++) { int i = (next + k) % Strips; if (Waits(i)) { Take(i); if (room == 0) next = i + 1; } }
-        for (int i = Lights; i < Count && room > 0; i++) Take(i);
-        Animated = moving || turning || Enumerable.Range(0, Count).Any(Waits);
-        bool Waits(int i) => want[i] is { } x && !(sent[i] is { } was && was.AsSpan().SequenceEqual(x));
-        void Put(int i)
-        {
-            sent[i] = want[i]; send(want[i] is { Length: 7 } fade ? Begin(fade, w.Time) : want[i]!);
-            if (i >= Lights) sent[Rings + (i - Lights) / 10] = null; else if (i is >= Rings and < Strips) Array.Clear(sent, Lights + (i - Rings) * 10, 10); // one replaces the other
+            var s = Dim(stripColour, bright); var white = Dim(SKColors.White, bright);
+            strip = w.Flash ? Strip(Protocol.Blinking, 8, theme) : leave || waving[7] ? null : red ? Strip(Protocol.Steady, 0, SKColors.Red) : own ? Strip(Protocol.Steady, 0, w.Own![5]) : stripMode switch
+            {
+                "Rainbow pulse" => Strip(Protocol.RainbowPulse, stripSpeed, white), "Rainbow blink" => Strip(Protocol.RainbowBlink, stripSpeed, white), "Pulse" => Strip(Protocol.Pulsing, stripSpeed, s), "Blink" => Strip(Protocol.Blinking, stripSpeed, s),
+                "Music" => Strip(Protocol.Steady, 0, Dim(s, beat)), "Off" => Strip(Protocol.Steady, 0, SKColors.Black), _ => Strip(Protocol.Steady, 0, s),
+            };
+            if (strip is null) stripHad = null;
+
+            SKColor b = Colour(g.ButtonColour, theme), r = Colour(g.RingColour, theme);
+            for (int i = 0; i < 4; i++)
+            {
+                var c = own ? w.Own![i] : Dim(buttonMode switch { "Page" => i == w.Page ? b : Dim(b, .125), "Pulse" => Dim(b, breath), "Music" => Dim(b, beat), "Off" => SKColors.Black, _ => b }, bright);
+                buttons[i] = waving[6] ? null : Protocol.Light(Protocol.ButtonLight(i), c.Red, c.Green, c.Blue); if (waving[6]) buttonsHad[i] = null;
+            }
+            for (int i = 0; i < 6; i++)
+            {
+                if (again[i] > 0 && w.Time >= again[i]) { again[i] = 0; Forget(i); }
+                var d = w.Dials?[i]; dial[i] = d is not null; tips[i] = null; bool ripple = !own && d is null && ringMode == "Ripple";
+                if (d is not null)
+                {   // the volume in tenths; what is left over dims the next light
+                    var c = d.Muted ? SKColors.Red : Dim(d.Colour, Math.Max(.4, bright)); double v = Math.Clamp(d.Level, 0, 1) * 10; int full = (int)(v + .001); double rest = v - full; rings[i] = Ring(i, c, full);
+                    if (full < 10 && (rest > .08 || full == 0 && v > .04)) { c = Dim(c, Math.Max(.05, rest * rest)); tips[i] = Protocol.Light(Protocol.RingLight(i, full), c.Red, c.Green, c.Blue); }
+                }
+                else rings[i] = waving[i] || ripple ? null : Ring(i, own ? w.Own![4] : Dim(ringMode switch { "Drift" => Hue(Math.Floor(w.Time * 10) / 10 * rate - i / 8.0) /* six orders a step: ten steps a second is what the deck can take */, "Rainbow" => Hue(w.Time * rate), "Pulse" => Dim(r, breath), "Music" => Dim(r, beat), "Off" => SKColors.Black, _ => r }, bright));
+                if (rings[i] is null) ringsHad[i] = null; if (tips[i] is null) tipsHad[i] = null; var f = Dim(r, bright);
+                for (int k = 0; k < 10; k++) { int n = i * 10 + k; fades[n] = ripple ? [Protocol.RingLight(i, k), (byte)FadeSpeed(speed), (byte)((k * 6 + i * 10) % 60), f.Red, f.Green, f.Blue] : null; if (!ripple) fadesHad[n] = null; }
+            }
         }
     }
-    static byte[] Strip(byte mode, int rate, SKColor c) => Protocol.Strip(mode, (byte)rate, c.Red, c.Green, c.Blue);
+    /// Gives each place of the wave its light and colour. A light that is busy with something else is replaced by the one
+    /// nearest in colour, which then simply gets nearly the same order twice.
+    void Lay(double bright)
+    {
+        string key = string.Concat(waving.Select(x => x ? '1' : '0')) + bright; if (key == laid) return; laid = key;
+        for (int i = 0; i < Places; i++)
+        {
+            int from = i; for (int d = 0; d <= Period / 2 && !waving[Group(home[from])]; d++) foreach (int j in new[] { i + d, i + d + 32, i + d + 64, i - d + 96, i - d + 64, i - d + 32 }) if (waving[Group(home[j % Places])]) { from = j % Places; break; }
+            places[i] = (home[from], Dim(Hue(i % Period / (double)Period), bright));
+        }
+    }
+
+    /// The most urgent order right now, or null when the deck has everything. Ask again once the deck has taken it.
+    public byte[]? Next(double time)
+    {
+        lock (gate)
+        {
+            // 1. The wave must never paint a light that has something else to show: run it only as far as its places are right.
+            bool any = waving.Contains(true);
+            if (any || engine is { Run: true } || engine is null && !leave)
+            {
+                bool Right(int i) => had[i] is { } h && (waving[Group(h.Light)] || leave && Group(h.Light) == 7);
+                int run = 0; while (any && run < Places && Right(run)) run++; run = run == Places ? Places : run >= Period ? Period : 0;
+                var want = (run > 0, Math.Max(run, Period), speed); if (engine != want) { engine = want; return Fill(Math.Max(0, at)); }
+            }
+            // 2. A knob in your hand.
+            for (int i = 0; i < 6; i++) if (dial[i]) { if (!Same(rings[i], ringsHad[i])) { tipsHad[i] = null; return ringsHad[i] = rings[i]; } if (!Same(tips[i], tipsHad[i])) return tipsHad[i] = tips[i]; }
+            // 3. Places that still hold the wave up take turns with everything below, or moving rings would keep them waiting.
+            if (any && (odd = !odd)) foreach (int i in order) if (had[i] is not { } h || !waving[Group(h.Light)]) return Fill(i);
+            // 4. The rest, in one order where all are alike.
+            if (!Same(strip, stripHad)) return stripHad = strip;
+            if (buttons.Any(x => x is not null) && Enumerable.Range(0, 4).Count(i => !Same(buttons[i], buttonsHad[i])) is > 0 and var n)
+            {
+                var one = buttons[0]!; if (n > 1 && buttons.All(x => x.AsSpan(8, 3).SequenceEqual(one.AsSpan(8, 3)))) { Array.Copy(buttons, buttonsHad, 4); return Protocol.Block(Protocol.ButtonBlock, 4, Protocol.Steady, 0, one[8], one[9], one[10]); }
+                int k = 0; while (Same(buttons[k], buttonsHad[k])) k++; return buttonsHad[k] = buttons[k];
+            }
+            int late = Enumerable.Range(0, 6).Count(i => rings[i] is not null && !Same(rings[i], ringsHad[i]));
+            if (late > 1 && !dial.Contains(true) && rings.All(x => x is not null && x.AsSpan(7, 4).SequenceEqual(rings[0].AsSpan(7, 4)))) { Array.Copy(rings, ringsHad, 6); return Protocol.AllRings(rings[0]![8], rings[0]![9], rings[0]![10]); }
+            if (late > 0) for (int i = 0; i < 6; i++) if (rings[i] is not null && !Same(rings[i], ringsHad[i])) return ringsHad[i] = rings[i];
+            // 5. Places of the wave: first those that hold it up.
+            if (any)
+            {
+                foreach (int i in order) if (had[i] is not { } h || !waving[Group(h.Light)]) return Fill(i);
+                foreach (int i in order) if (had[i] != places[i]) return Fill(i);
+            }
+            for (int i = 0; i < 60; i++) if (fades[i] is { } f && !Same(f, fadesHad[i])) { fadesHad[i] = f; return Begin(f, time); }
+            return null;
+        }
+    }
+    byte[] Fill(int i)
+    {
+        var (light, c) = places[i]; if (at == i) had[i] = places[i]; at = i; // the first order only turns to the place
+        return Protocol.Wave(engine!.Value.Run, engine.Value.Count, engine.Value.Speed, i, light, c.Red, c.Green, c.Blue);
+    }
 }
