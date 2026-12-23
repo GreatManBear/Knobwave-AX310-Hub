@@ -1,4 +1,4 @@
-namespace Sixdeck.Deck;
+﻿namespace Knobwave.Deck;
 
 /// Wire format of the AX310 control interface (07CA:1310).
 /// Protocol facts from https://github.com/christianparpart/ax310 (Apache-2.0), see NOTICE.md.
@@ -35,7 +35,18 @@ static class Protocol
         Set(0xC0, 0x00, ButtonSelector[button], 0x01, r, g, b, 0x00, 0x1D, 0x1F, 0x80);
 
     public static byte[] RingColour(byte r, byte g, byte b) => Set(0xC0, 0x01, 0xC0, 0x0A, r, g, b, 0xF8, 0x00, 0x1F, 0x80);
-    public const byte Solid = 0x34, Pulsing = 0x38, Blinking = 0x2C, Rainbow = 0x24;
+    /// One ring, 0 to 5, with the first `lit` of its ten lights on. The deck holds a single button or ring order at a time
+    /// and looks at it every few milliseconds, sometimes only after 20: leave 25 ms between them or one is lost.
+    public static byte[] Ring(int ring, int lit, byte r, byte g, byte b) => Set(0xC0, 0x01, (byte)ring, (byte)lit, r, g, b, 0x00, 0x00, 0x1F, 0x80);
+    /// The numbers of the ten lights in each ring, in the order the deck fills them.
+    static readonly byte[][] RingLights = [[9, 7, 5, 3, 0, 1, 2, 4, 6, 8], [10, 11, 19, 17, 15, 13, 12, 14, 16, 18], [20, 21, 22, 23, 27, 24, 25, 26, 28, 29], [30, 31, 32, 33, 34, 35, 36, 37, 38, 39], [41, 43, 45, 46, 47, 44, 42, 40, 48, 49], [51, 53, 55, 57, 58, 59, 56, 54, 52, 50]];
+    public static byte RingLight(int ring, int place) => RingLights[ring][place];
+    public static byte ButtonLight(int button) => ButtonSelector[button];
+    /// One light that fades in and out by itself. About every tenth of a second the deck moves it `speed` steps between 0
+    /// (dark) and 19, then back. With `colours` it also takes the next of six colours each time it was dark.
+    public static byte[] Fade(byte light, int speed, int step, bool up, bool colours, byte r, byte g, byte b) => Set(0xC0, 0x00, light, 0x01, r, g, b, (byte)(up ? 0xC0 | speed : 0x40 | speed), (byte)step, (byte)(colours ? 0x27 : 0x17), 0x80);
+    public static bool TakesTurns(byte[] f) => f[3] == 0xC0 && f[2] == 0x10;
+    public const byte Solid = 0x34, Pulsing = 0x38, Blinking = 0x2C, Rainbow = 0x24, RainbowPulse = 0x28, RainbowBlink = 0x30;
     /// The light strip. Rate runs 1 to 10 and is ignored by Solid, where the vendor sends 0xFB. Off is solid black.
     public static byte[] Strip(byte mode, byte rate, byte r, byte g, byte b) => Set(0xE0, 0x01, mode, 0x01, 0x20, mode == Solid ? (byte)0xFB : rate, 0, 0, r, g, b);
 

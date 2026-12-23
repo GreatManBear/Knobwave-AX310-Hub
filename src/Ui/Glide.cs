@@ -1,4 +1,4 @@
-namespace Sixdeck.Ui;
+namespace Knobwave.Ui;
 
 /// A list that follows the finger smoothly and glides on when let go. The deck reports a finger only about ten times a
 /// second, so the steps in between are filled in.

@@ -1,6 +1,6 @@
-using Sixdeck.Data; using Sixdeck.Deck;
+using Knobwave.Data; using Knobwave.Deck;
 using SkiaSharp;
-namespace Sixdeck.Ui;
+namespace Knobwave.Ui;
 
 /// Presses things for the Home and Security pages and follows what comes of it. A lock, door or alarm that wants a PIN
 /// gets a number pad, which closes as soon as the PIN is accepted. The tile then says "Unlocking" and the deck announces

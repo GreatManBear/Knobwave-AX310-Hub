@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using SkiaSharp;
-namespace Sixdeck.Video;
+namespace Knobwave.Video;
 
 public sealed record PcWindow(nint Handle, string Title, SKImage? Icon);
 

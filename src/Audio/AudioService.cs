@@ -5,7 +5,7 @@ using System.Text;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
 using SkiaSharp;
-namespace Sixdeck.Audio;
+namespace Knobwave.Audio;
 
 public sealed record Channel(string Key, string Name, SKImage? Icon, SKColor Colour, float Volume, bool Muted, float Peak, bool Active);
 public sealed record Endpoint(string Id, string Name, string Device, bool IsDefault);
@@ -20,6 +20,9 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
     volatile bool fast, rescan = true;
     /// True while the mixer is showing, which turns on level meters.
     public bool Fast { get => fast; set { fast = value; rescan = true; wake.Set(); } }
+
+    volatile bool listening; /// The loudness of everything the PC plays, for the lights, while Listening is on.
+    public volatile float Level; public bool Listening { get => listening; set { if (listening == value) return; listening = value; if (value) wake.Set(); else Level = 0; } }
 
     sealed class App
     {
@@ -78,15 +81,15 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
             try
             {
                 while (work.TryDequeue(out var a)) { Try(a); posted = true; }
-                long now = Environment.TickCount64;
+                long now = Environment.TickCount64; if (listening) Try(() => Level = output?.AudioMeterInformation.MasterPeakValue ?? 0);
                 // A full scan asks Windows about every device and program, so only do it when something was announced.
                 // Sessions that stop or end are not announced: a cheap check of the known ones covers that.
                 if (!rescan && fast && now - lastStates > 2000) { lastStates = now; if (Ended()) rescan = true; else Arrange(now); }
                 if (rescan || now - lastScan > 60000) { rescan = false; lastScan = lastVolumes = lastStates = now; Scan(en); Publish(true); }
-                else { bool volumes = posted || now - lastVolumes > 400; if (volumes) lastVolumes = now; Publish(volumes); }
+                else if (fast || posted || !listening) { bool volumes = posted || now - lastVolumes > 400; if (volumes) lastVolumes = now; Publish(volumes); }
             }
             catch (Exception e) { Log.Write("audio: " + e.Message); devices.Clear(); rescan = true; Thread.Sleep(1000); }
-            wake.WaitOne(fast ? 80 : 60000);
+            wake.WaitOne(fast || listening ? 80 : 60000);
         }
         try { en.UnregisterEndpointNotificationCallback(this); } catch { }
     }

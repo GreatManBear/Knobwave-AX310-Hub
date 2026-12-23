@@ -1,7 +1,7 @@
 using System.Diagnostics;
-using Sixdeck.Deck; using Sixdeck.Video;
+using Knobwave.Deck; using Knobwave.Video;
 using SkiaSharp;
-namespace Sixdeck.Ui;
+namespace Knobwave.Ui;
 
 /// Video on the deck: the built-in player with its own touch controls, or any window on the PC.
 sealed class VideoPage(Engine e) : Page(e)

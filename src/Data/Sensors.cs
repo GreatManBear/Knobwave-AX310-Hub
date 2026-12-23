@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
-namespace Sixdeck.Data;
+namespace Knobwave.Data;
 
 public sealed record PcStats(double CpuLoad, double CpuGhz, double CpuWatts, float[] Cores, double RamUsed, double RamTotal, bool HasGpu, string GpuName, double GpuLoad, double GpuMhz, double GpuWatts, double GpuLimit, double GpuDefaultLimit, double GpuTemp, double VramUsed, double VramTotal, double Down, double Up, double GpuShare = 0);
 

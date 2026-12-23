@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Net.WebSockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-namespace Sixdeck.Data;
+namespace Knobwave.Data;
 
 /// Live link to Home Assistant over its WebSocket API. Home Assistant pushes changes, so nothing is polled.
 /// Connects only once an address and token are set. https://developers.home-assistant.io/docs/api/websocket

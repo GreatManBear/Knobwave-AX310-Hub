@@ -1,5 +1,5 @@
 using SkiaSharp;
-namespace Sixdeck.Ui;
+namespace Knobwave.Ui;
 
 /// On-screen keyboard over the lower half of the deck. Hit returns a character, or one of the names below.
 sealed class Keyboard

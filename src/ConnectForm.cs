@@ -1,6 +1,6 @@
 using System.Diagnostics;
-using Sixdeck.Data;
-namespace Sixdeck;
+using Knobwave.Data;
+namespace Knobwave;
 
 /// Where the Home Assistant key goes in. It is stored encrypted on this PC and only sent to your Home Assistant.
 sealed class ConnectForm : Form

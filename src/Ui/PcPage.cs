@@ -1,7 +1,7 @@
 using System.Diagnostics;
-using Sixdeck.Data; using Sixdeck.Deck;
+using Knobwave.Data; using Knobwave.Deck;
 using SkiaSharp;
-namespace Sixdeck.Ui;
+namespace Knobwave.Ui;
 
 /// Load, clocks, power and temperature, with power plan, GPU limit and quick actions underneath.
 sealed class PcPage : Page

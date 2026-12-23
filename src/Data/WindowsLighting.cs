@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using SkiaSharp;
-namespace Sixdeck.Data;
+namespace Knobwave.Data;
 
 /// Settings > Personalization > Dynamic Lighting, so the deck's lights match every other RGB device Windows controls.
 /// Windows announces changes to the two registry keys, so nothing polls.

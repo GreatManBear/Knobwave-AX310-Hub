@@ -1,6 +1,6 @@
 using System.Net;
 using System.Text.Json;
-namespace Sixdeck.Video;
+namespace Knobwave.Video;
 
 public sealed record ChromeVideo(string Url, string Title, double Time, bool Playing, double At)
 {

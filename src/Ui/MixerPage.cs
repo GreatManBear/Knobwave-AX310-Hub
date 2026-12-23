@@ -1,6 +1,6 @@
-using Sixdeck.Audio; using Sixdeck.Deck;
+using Knobwave.Audio; using Knobwave.Deck;
 using SkiaSharp;
-namespace Sixdeck.Ui;
+namespace Knobwave.Ui;
 
 /// Mic and master stay on the left; the apps beside them slide under your finger. Drag up or down to set a level,
 /// sideways to scroll, tap the bottom to mute, and tap the Mic or Master icon to choose the device.

@@ -1,5 +1,5 @@
 using System.Globalization;
-namespace Sixdeck;
+namespace Knobwave;
 
 /// Units and clock the way this PC's region writes them.
 public static class Local

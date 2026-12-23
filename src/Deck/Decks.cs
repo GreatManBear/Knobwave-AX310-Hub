@@ -1,6 +1,6 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using HidSharp;
-namespace Sixdeck.Deck;
+namespace Knobwave.Deck;
 
 public interface IDeck : IDisposable
 {
@@ -44,10 +44,12 @@ public sealed class UsbDeck : IDeck
     public UsbDeck()
     {
         decoder = new(e => { if (resting) Unrest(); Event?.Invoke(e); });
+        DeviceList.Local.Changed += Arrived;
         thread = new Thread(Run) { IsBackground = true, Name = "deck" };
-        thread.Start();
+        thread.Start(); new Thread(SendFeatures) { IsBackground = true, Name = "deck lights" }.Start();
     }
 
+    readonly AutoResetEvent arrived = new(false); void Arrived(object? _, DeviceListChangedEventArgs e) => arrived.Set();
     void SetStatus(string s) { if (s != Status) { Status = s; Log.Write("deck: " + s); } }
 
     void Run()
@@ -64,7 +66,7 @@ public sealed class UsbDeck : IDeck
             }
             catch (Exception e) { SetStatus("Disconnected"); Log.Write("deck session ended: " + e.Message); }
             lock (write) { Connected = false; stream = null; }
-            for (int i = 0; i < 20 && !stop; i++) Thread.Sleep(100);
+            arrived.WaitOne(2000); // or at once when something is plugged in
         }
     }
 
@@ -86,7 +88,7 @@ public sealed class UsbDeck : IDeck
                 if (n >= 59) decoder.Feed(buf.AsSpan(1, 58));
             }
             catch (TimeoutException) { }
-            decoder.Tick(); Features(s);
+            decoder.Tick(); if (wantSound) AskSound(s);
             if (vendorCheck.ElapsedMilliseconds > 5000) { vendorCheck.Restart(); if (VendorAppRunning) return; }
             // An awake deck reports ~10x/s even when idle. Silence means it fell asleep (e.g. PC resumed).
             if (silence.ElapsedMilliseconds > 5000)
@@ -122,7 +124,7 @@ public sealed class UsbDeck : IDeck
         lock (frame)
         {
             if (!Connected) return; resting = KeepPicture = true; features.Clear(); Put(jpeg);
-            try { foreach (var f in Protocol.LightsOff().Append(Protocol.Display(35))) { lock (write) stream?.SetFeature(f); Thread.Sleep(12); } } catch (Exception e) { Log.Write("standby: " + e.Message); }
+            try { foreach (var f in Protocol.LightsOff().Append(Protocol.Display(35))) { lock (write) stream?.SetFeature(f); Thread.Sleep(Protocol.TakesTurns(f) ? 25 : 12); } } catch (Exception e) { Log.Write("standby: " + e.Message); }
         }
         Log.Write("standby picture sent");
     }
@@ -131,11 +133,25 @@ public sealed class UsbDeck : IDeck
         if (!resting) return; resting = KeepPicture = false; Send(Protocol.Display((byte)Config.Current.ScreenBrightness)); Event?.Invoke(new DeckConnected());
     }
 
-    // Sent by the reader thread between reports, spaced out because the deck drops back-to-back colour records.
+    // Sent by a thread of their own, spaced out because the deck drops back-to-back colour records.
     readonly System.Collections.Concurrent.ConcurrentQueue<byte[]> features = new();
-    public void Send(byte[] feature) { if (Connected && !resting && features.Count < 50) features.Enqueue(feature); }
+    public void Send(byte[] feature) { if (Connected && !resting && features.Count < 50) { features.Enqueue(feature); queued.Set(); } }
+    readonly AutoResetEvent queued = new(false);
+    void SendFeatures()
+    {
+        while (!stop)
+        {
+            queued.WaitOne();
+            while (!stop && features.TryDequeue(out var f)) { try { lock (write) if (!resting) stream?.SetFeature(f); } catch (Exception e) { Log.Write("light command dropped: " + e.Message); } Thread.Sleep(Protocol.TakesTurns(f) ? 25 : 12); }
+        }
+    }
     public DeckSound? Sound { get; private set; } volatile bool wantSound; public void ReadSound() => wantSound = true;
     public void SetSound(DeckLevel level, int value) { if (Sound is not { } s) return; Sound = s.With(level, value); Send(Protocol.Set(Protocol.LevelAddress(level), (byte)Sound[level])); }
+    /// What a register holds right now, or null.
+    public byte[]? Read(byte address, byte length)
+    {
+        lock (write) { if (stream is not { } s) return null; var r = new byte[65]; try { s.SetFeature(Protocol.Get(address, length)); Thread.Sleep(15); s.GetFeature(r); } catch (Exception e) { Log.Write("read: " + e.Message); return null; } return r[1] == 0x81 && r[3] == address ? r[5..(5 + length)] : null; }
+    }
     void AskSound(HidStream s)
     {
         wantSound = false; var v = new int[3];
@@ -146,11 +162,10 @@ public sealed class UsbDeck : IDeck
         }
         Sound = new DeckSound(v[0], v[1], v[2]); Event?.Invoke(new DeckSoundRead());
     }
-    void Features(HidStream s) { if (wantSound) AskSound(s); while (features.TryDequeue(out var f)) { lock (write) s.SetFeature(f); Thread.Sleep(12); } }
 
     public void Dispose()
     {
-        stop = true;
+        stop = true; DeviceList.Local.Changed -= Arrived; arrived.Set(); queued.Set();
         if (!KeepPicture) try { lock (write) stream?.SetFeature(Protocol.Display(0xFF)); } catch { }
         thread.Join(1500);
     }

@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Sixdeck.Video;
-namespace Sixdeck.Data;
+using Knobwave.Video;
+namespace Knobwave.Data;
 
 /// Google Home through its own website, signed in once in the hub's browser. The page runs only while the Home or
 /// Security page is showing. It is not an official API, so a redesign by Google can break it (Video/HomeScript.js).

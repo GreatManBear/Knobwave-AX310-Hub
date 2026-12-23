@@ -1,6 +1,6 @@
-using Sixdeck.Deck; using Sixdeck.Video;
+using Knobwave.Deck; using Knobwave.Video;
 using SkiaSharp;
-namespace Sixdeck.Ui;
+namespace Knobwave.Ui;
 
 public sealed record Site(string Name, string Url);
 

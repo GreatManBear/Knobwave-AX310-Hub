@@ -1,7 +1,7 @@
 using System.Diagnostics;
-using Sixdeck.Data; using Sixdeck.Deck;
+using Knobwave.Data; using Knobwave.Deck;
 using SkiaSharp;
-namespace Sixdeck.Ui;
+namespace Knobwave.Ui;
 
 /// What the deck shows when the hub is not there to draw. The deck cannot run anything itself, but it keeps the last
 /// picture it was sent for as long as it has power, so the hub leaves one behind.
@@ -57,13 +57,13 @@ static class Standby
 
     static bool Running(string name, Func<int, bool> session) { bool any = false; foreach (var p in Process.GetProcessesByName(name)) using (p) try { any |= session(p.SessionId); } catch (InvalidOperationException) { } return any; }
     /// The sign-in clock below, which must let go of the deck before the hub takes it.
-    public static bool SignInClockRunning => Process.GetCurrentProcess().SessionId != 0 && Running("Sixdeck", s => s == 0);
+    public static bool SignInClockRunning => Process.GetCurrentProcess().SessionId != 0 && Running("Knobwave", s => s == 0);
 
     /// Runs before anyone has signed in, from a scheduled task that uses the owner's account without admin rights.
     /// It shows nothing private, and leaves as soon as the real hub starts.
     public static void SignInClock()
     {
-        static bool Hub() => Running("Sixdeck", s => s != 0);
+        static bool Hub() => Running("Knobwave", s => s != 0);
         for (int i = 0; i < 30 && Hub(); i++) Thread.Sleep(1000); // signing out: the old hub is still closing
         if (Hub()) return;
         Log.Write("sign-in clock started");
@@ -71,7 +71,7 @@ static class Standby
         while (!Hub())
         {
             // Signed in, but the hub was not set to start: leave the picture and stop.
-            if (Running("explorer", s => s != 0)) { if (desktop < 0) desktop = Engine.Now; else if (Engine.Now - desktop > 60) { deck.Rest(Picture("Sixdeck is closed")); break; } } else desktop = -1;
+            if (Running("explorer", s => s != 0)) { if (desktop < 0) desktop = Engine.Now; else if (Engine.Now - desktop > 60) { deck.Rest(Picture("Knobwave is closed")); break; } } else desktop = -1;
             if (!deck.Connected) { lit = false; minute = -1; }
             else
             {
