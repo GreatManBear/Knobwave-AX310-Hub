@@ -10,6 +10,8 @@ public sealed class Config
     /// Keep every picture on that exact beat.
     public bool SteadyPictures { get; set; } = false;
     public int JpegQuality { get; set; } = 90;
+    /// Compress only what changed on the screen, with Knobwave's own JPEG writer. Off: SkiaSharp's, for all of it, every time.
+    public bool FastPictures { get; set; } = true;
     /// 25..100
     public int ScreenBrightness { get; set; } = 100;
     /// mixer | video | hub | home | security | pc

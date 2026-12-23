@@ -46,6 +46,23 @@ static class Program
         await Task.Delay(1500); w.Mute(); e.PlayOnDeck(page, 0); await Task.Delay(3000); e.Pace.Take(); for (int i = 0; i < 2; i++) { await Task.Delay(5000); Log.Write("pace: " + e.Pace.Take()); } Application.Exit();
     }
 
+    /// Our own JPEG writer against the usual one: pages of text, noise and flat colour at several qualities, and changing bit by bit must give the same file as starting over.
+    static unsafe void JpegCheck(Action<string, bool> check)
+    {
+        using var on = SkiaSharp.SKSurface.Create(new SkiaSharp.SKImageInfo(800, 480, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Opaque)); using var pix = on.PeekPixels(); byte* at = (byte*)pix.GetPixels(); var r = new Random(5); using var ink = new SkiaSharp.SKPaint();
+        double Error(byte[] jpeg) { using var b = SkiaSharp.SKBitmap.Decode(jpeg, new SkiaSharp.SKImageInfo(800, 480, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Opaque)); byte* p = (byte*)b.GetPixels(); double sum = 0; for (int y = 0; y < 480; y++) for (int x = 0; x < 3200; x++) if (x % 4 != 3) { double e = at[y * pix.RowBytes + x] - p[y * b.RowBytes + x]; sum += e * e; } return Math.Sqrt(sum / (800 * 480 * 3)); }
+        byte[] Usual(int q) { using var j = pix.Encode(new SkiaSharp.SKJpegEncoderOptions(q, SkiaSharp.SKJpegEncoderDownsample.Downsample420, SkiaSharp.SKJpegEncoderAlphaOption.Ignore)); return j.ToArray(); }
+        void Page() { on.Canvas.Clear(Draw.Bg); for (int i = 0; i < 60; i++) { ink.Color = new((uint)r.Next() | 0xFF000000); on.Canvas.DrawRect(r.Next(700), r.Next(400), r.Next(200), r.Next(120), ink); on.Canvas.Label("Text " + i, r.Next(700), r.Next(480), r.Next(12, 60), new((uint)r.Next() | 0xFF000000)); } on.Canvas.Flush(); }
+        void Noise() { on.Canvas.Flush(); for (int y = 0; y < 480; y++) for (int x = 0; x < 800; x++) ((uint*)(at + y * pix.RowBytes))[x] = (uint)(r.Next(2) * 0xFFFFFF) | 0xFF000000; }
+        string all = ""; bool close = true; foreach (var (name, draw) in new (string, Action)[] { ("page", Page), ("noise", Noise), ("flat", () => { on.Canvas.Clear(new(255, 255, 255)); on.Canvas.Flush(); }) }) foreach (int q in new[] { 40, 90, 95 })
+        {
+            draw(); var own = new JpegWriter().Write(at, pix.RowBytes, q); var usual = Usual(q); double a = Error(own), b = Error(usual); close &= a < b * 1.02 + .3; all += $" {name} {q}: {a:0.0}/{b:0.0} {own.Length / 1024}/{usual.Length / 1024} KB,"; if (Environment.GetEnvironmentVariable("AX310_JPEGS") is { } dir) File.WriteAllBytes(Path.Combine(dir, $"{name}{q}.jpg"), own);
+        }
+        check("own JPEGs are as good as the usual ones:" + all, close);
+        Page(); var writer = new JpegWriter(); writer.Write(at, pix.RowBytes, 90); bool same = true; int most = 0; for (int i = 0; i < 150; i++) { ink.Color = new((uint)r.Next() | 0xFF000000); on.Canvas.DrawRect(r.Next(800), r.Next(480), r.Next(60), r.Next(60), ink); on.Canvas.Flush(); same &= writer.Write(at, pix.RowBytes, 90).AsSpan().SequenceEqual(new JpegWriter().Write(at, pix.RowBytes, 90)); most = Math.Max(most, writer.Changed); }
+        check($"150 small changes, at most {most} squares each, give the same file as starting over", same && most < 60); var kept = writer.Write(at, pix.RowBytes, 90); check("nothing changed, nothing written", writer.Changed == 0 && ReferenceEquals(kept, writer.Write(at, pix.RowBytes, 90)));
+    }
+
     /// Developer aid: how well a real browser obeys, with a test page only. Its window's title tells where its video really is.
     static async Task PlayerTest(string title)
     {
@@ -240,6 +257,7 @@ static class Program
                 }
                 int broken = 0, off = 0; Parallel.For(0, 8, new ParallelOptions { MaxDegreeOfParallelism = 8 }, n => { try { using var s = SkiaSharp.SKSurface.Create(new SkiaSharp.SKImageInfo(40, 40)); var ink = new SkiaSharp.SKColor((byte)(n * 30), 90, 200); for (int i = 0; i < 1500; i++) { s.Canvas.Label("Ag", 0, 20, 8 + i % 300 * .1f, ink); s.Canvas.Clear(); s.Canvas.Box(new(0, 0, 40, 40), ink, 0); using var p = s.PeekPixels(); if (p.GetPixelColor(20, 20) != ink) Interlocked.Increment(ref off); } } catch { Interlocked.Increment(ref broken); } }); Log.Write($"APPTEST {(broken + off == 0 ? "PASS" : "FAIL")} eight threads draw at once: {broken} broken, {off} wrong colours");
                 void Check(string what, bool ok) => Log.Write($"APPTEST {(ok ? "PASS" : "FAIL")} {what}"); int no = 0; async Task Shot(string n) { await Task.Delay(250); Save($"{++no:00}-{n}"); } var g = Config.Current; (int X, int Y) At(int i) => (86 + i % 5 * 156, 126 + i / 5 * 138);
+                JpegCheck(Check);
                 Check("addresses", PcVideo.YouTube("youtube.com/watch?v=abc&t=5") == "https://youtube.com/watch?v=abc&t=5" && PcVideo.YouTube("https://www.youtube.com/shorts/abc") is not null && PcVideo.YouTube("youtu.be/abc") is not null && PcVideo.YouTube("https://www.youtube.com/live/abc") is not null
                     && new[] { "youtube.com", "youtube.com/feed/subscriptions", "youtube.com.evil.test/watch?v=abc", "how to watch?v=1", "netflix.com/watch/1", "javascript:alert(1)", "file:///c:/watch?v=1", "" }.All(x => PcVideo.YouTube(x) is null));
                 {   // taking a video over: from every place, and what happens with each kind of video. Nothing is really opened.

@@ -119,8 +119,8 @@ sealed class Engine : IDisposable
                     dirty = false; double start = Now; if (start - drawnAt < .5) movingAt = start; drawnAt = start;
                     Paint(surface.Canvas); surface.Canvas.Flush();
                     using var pix = surface.PeekPixels();
-                    using var jpg = pix.Encode(new SKJpegEncoderOptions(Config.Current.JpegQuality, SKJpegEncoderDownsample.Downsample420, SKJpegEncoderAlphaOption.Ignore));
-                    if (!jpg.AsSpan().SequenceEqual(shown) || start - shownFrom > 30) { shownFrom = start; Volatile.Write(ref pending, shown = jpg.ToArray()); send.Set(); } // the deck keeps its picture, so the same one is not sent twice
+                    byte[] jpg = Compress(pix);
+                    if (!jpg.AsSpan().SequenceEqual(shown) || start - shownFrom > 30) { shownFrom = start; Volatile.Write(ref pending, shown = jpg); send.Set(); } // the deck keeps its picture, so the same one is not sent twice
                     double took = Now - start; drawMs += took * 1000; cost = Math.Min(.018, Math.Max(took, cost * .97));
                     if (++frames % 5000 == 0) { Log.Write($"5000 frames, {drawMs / 5000:0.0} ms to draw each"); drawMs = 0; }
                 }
@@ -141,11 +141,20 @@ sealed class Engine : IDisposable
         page.Leave();
     }
 
-    public void Bench()
+    readonly JpegWriter writer = new();
+    unsafe byte[] Compress(SKPixmap pix)
+    {
+        if (Config.Current.FastPictures) return writer.Write((byte*)pix.GetPixels(), pix.RowBytes, Config.Current.JpegQuality);
+        using var jpg = pix.Encode(new SKJpegEncoderOptions(Config.Current.JpegQuality, SKJpegEncoderDownsample.Downsample420, SKJpegEncoderAlphaOption.Ignore)); return jpg.ToArray();
+    }
+    public unsafe void Bench()
     {
         using var on = SKSurface.Create(new SKImageInfo(800, 480, SKColorType.Bgra8888, SKAlphaType.Opaque)); double paint = 0; const int N = 400; for (int i = 0; i < 50; i++) Paint(on.Canvas);
         double t = Now; for (int i = 0; i < N; i++) { Paint(on.Canvas); on.Canvas.Flush(); } paint = (Now - t) * 1000 / N; using var pix = on.PeekPixels(); string all = $"paint {paint:0.00} ms";
-        foreach (int q in new[] { 90, 85, 80 }) { long size = 0; t = Now; for (int i = 0; i < N; i++) { using var j = pix.Encode(new SKJpegEncoderOptions(q, SKJpegEncoderDownsample.Downsample420, SKJpegEncoderAlphaOption.Ignore)); size = j.Size; } all += $", jpeg {q}: {(Now - t) * 1000 / N:0.00} ms {size / 1024} KB"; } Log.Write(all);
+        foreach (int q in new[] { 90, 85, 80 }) { long size = 0; t = Now; for (int i = 0; i < N; i++) { using var j = pix.Encode(new SKJpegEncoderOptions(q, SKJpegEncoderDownsample.Downsample420, SKJpegEncoderAlphaOption.Ignore)); size = j.Size; } all += $", jpeg {q}: {(Now - t) * 1000 / N:0.00} ms {size / 1024} KB"; }
+        var own = new JpegWriter(); int length = 0; t = Now; for (int i = 0; i < N; i++) length = own.Write((byte*)pix.GetPixels(), pix.RowBytes, 90 - i % 2).Length; all += $", own, everything: {(Now - t) * 1000 / N:0.00} ms {length / 1024} KB";
+        double busy = 0; long squares = 0; for (int i = 0; i < N; i++) { Thread.Sleep(5); Paint(on.Canvas); using (var ink = new SKPaint { Color = new((byte)i, 200, 90) }) for (int k = 0; k < 6; k++) on.Canvas.DrawRect(104 + k * 133, 150 + (i * 7 + k * 31) % 200, 4, 220, ink); on.Canvas.Flush(); t = Now; own.Write((byte*)pix.GetPixels(), pix.RowBytes, 90); busy += Now - t; squares += own.Changed; }
+        all += $", own, six meters moving: {busy * 1000 / N:0.00} ms, {squares / N} of 1500 squares"; Log.Write(all);
     }
     /// Pages that failed since the start; the install check reads it.
     public static int Faults; string lastFault = "";
