@@ -21,6 +21,8 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
     /// True while the mixer is showing, which turns on level meters.
     public bool Fast { get => fast; set { fast = value; rescan = true; wake.Set(); } }
 
+    /// Nobody is looking: read the meters four times a second instead of twelve.
+    public volatile bool Calm;
     volatile bool listening; /// The loudness of everything the PC plays, for the lights, while Listening is on.
     public volatile float Level; public bool Listening { get => listening; set { if (listening == value) return; listening = value; if (value) wake.Set(); else Level = 0; } }
 
@@ -89,7 +91,7 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
                 else if (fast || posted || !listening) { bool volumes = posted || now - lastVolumes > 400; if (volumes) lastVolumes = now; Publish(volumes); }
             }
             catch (Exception e) { Log.Write("audio: " + e.Message); devices.Clear(); rescan = true; Thread.Sleep(1000); }
-            wake.WaitOne(fast || listening ? 80 : 60000);
+            wake.WaitOne(fast || listening ? Calm ? 250 : 80 : 60000);
         }
         try { en.UnregisterEndpointNotificationCallback(this); } catch { }
     }
