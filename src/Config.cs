@@ -38,6 +38,8 @@ public sealed class Config
     public string HoldPlayButton { get; set; } = "next";
     /// Home Assistant entity ids to put first, e.g. "light.desk".
     public List<string> HomeFavourites { get; set; } = [];
+    /// Locks and doors that asked for a PIN. The hub adds them by itself; PINs are never stored.
+    public List<string> PinDevices { get; set; } = [];
     /// For the temperature beside the clock, e.g. "London". Empty = off.
     public string City { get; set; } = "";
     public int QuoteRefreshSeconds { get; set; } = 60;

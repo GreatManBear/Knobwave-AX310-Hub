@@ -30,7 +30,7 @@ static class Program
         using var tray = new NotifyIcon { Text = "AX310 Hub", Icon = MakeIcon(), Visible = !shots, ContextMenuStrip = Menu(deck, web, sites, ghome, home) };
         Log.Write("started" + (sim ? " (simulator)" : ""));
         if (Environment.GetEnvironmentVariable("AX310_TEST") == "pace") _ = PaceTest(engine, web, args[^1]);
-        else if (shots) _ = Shots((ShotDeck)deck, web, google, args[^1]);
+        else if (shots) _ = Shots((ShotDeck)deck, web, sites, google, args[^1]);
         Application.Run();
         tray.Visible = false; engine.Dispose(); Rest("AX310 Hub is closed"); deck.Dispose();
         Log.Write("stopped");
@@ -111,7 +111,7 @@ static class Program
     }
 
     /// Walks the pages headlessly and saves what the deck would show.
-    static async Task Shots(ShotDeck d, WebPlayer web, GoogleHome google, string dir)
+    static async Task Shots(ShotDeck d, WebPlayer web, WebPlayer sites, GoogleHome google, string dir)
     {
         Directory.CreateDirectory(dir);
         void Save(string n) { if (d.Last is { } j) File.WriteAllBytes(Path.Combine(dir, n + ".jpg"), j); }
@@ -156,6 +156,18 @@ static class Program
                 if (google.Entities.FirstOrDefault(x => x.Domain == "climate") is { } heat) google.SetTarget(heat, heat.Target!.Value + .5);
                 await Press(2); for (int i = 0; i < 60 && !google.CameraLive; i++) await Task.Delay(250); await Task.Delay(1500); int a = d.Frames; await Task.Delay(2000); Log.Write($"camera frames to deck: {(d.Frames - a) / 2.0}/s"); Save("2-security");
                 await Tap(650, 110); await Task.Delay(300); Save("3-confirm"); await Tap(650, 110); await Task.Delay(500); await Tap(250, 250); await Task.Delay(500); Save("4-big"); await Tap(250, 250); await Task.Delay(100); await Tap(220, 436); await Task.Delay(400); var began = System.Diagnostics.Stopwatch.StartNew(); for (int i = 0; i < 60 && !google.CameraLive; i++) await Task.Delay(250); Log.Write($"second camera live={google.CameraLive} after {began.ElapsedMilliseconds} ms"); await Task.Delay(1500); a = d.Frames; await Task.Delay(3000); Log.Write($"second camera frames to deck: {(d.Frames - a) / 3.0:0.0}/s"); Save("4b-second"); foreach (var x in google.Entities.Where(x => x.Name == "Floodlight")) Log.Write($"  {x.Id} = {x.State}"); await Tap(650, 275); await Task.Delay(500); await Tap(80, 436); await Task.Delay(1500); Save("4c-back"); await Tap(610, 440); await Task.Delay(1500); Save("5-raw"); return;
+            }
+            if (Environment.GetEnvironmentVariable("AX310_TEST") == "pin")
+            {   // A stand-in for Google Home (AX310_HOME): the first PIN is wrong, then cancel, right, and too many tries.
+                async Task Press(int b) { d.Raise(new ButtonPressed(b)); await Task.Delay(40); d.Raise(new ButtonReleased(b)); await Task.Delay(200); }
+                async Task Pin(string digits) { foreach (char k in digits + "k") { int i = k == 'k' ? 11 : k == '0' ? 10 : k - '1'; await Tap(458 + i % 3 * 132, 66 + i / 3 * 116); await Task.Delay(40); } }
+                string State() => string.Join(", ", google.Entities.Select(x => x.Name + " " + x.State)); void Say(string t) => Log.Write($"PINTEST {t}: {State()}");
+                await Press(2); await Press(2); for (int i = 0; i < 60 && google.Entities.Count < 2; i++) await Task.Delay(200); Say("ready");
+                await Tap(120, 160); await Task.Delay(300); Save("1-first-tap"); await Tap(120, 160); await Task.Delay(1200); Save("2-pad"); await Pin("1111"); await Task.Delay(100); Save("3-checking"); await Task.Delay(1500); Save("4-wrong");
+                await Tap(190, 426); await Task.Delay(700); Save("5-cancelled"); Say("cancelled");
+                await Tap(120, 160); await Task.Delay(700); Say("known lock, one tap, nothing pressed yet"); await Tap(458, 66); await Tap(590, 66); await Task.Delay(100); Save("6-typing"); await Tap(458, 414); await Tap(458, 414); await Pin("2468"); await Task.Delay(1700); Save("7-open"); Say("right PIN"); await Task.Delay(1800); Save("8-back"); await Task.Delay(2500);
+                await Press(2); await Task.Delay(500); Save("9-security"); await Tap(650, 110); await Task.Delay(300); foreach (var _ in new int[3]) { await Pin("99"); await Task.Delay(1700); } Save("a-too-many"); Say("three wrong"); await Tap(190, 426); await Task.Delay(400);
+                await Tap(650, 190); await Task.Delay(300); await Tap(650, 190); await Task.Delay(1300); Say("garage, yes only"); Save("b-garage"); await Tap(735, 440); await Task.Delay(2500); await Tap(320, 440); await Task.Delay(900); Say($"tap beside the field, typing={sites.State?.Typing}"); await Tap(320, 352); await Task.Delay(900); Say($"tap on the field, typing={sites.State?.Typing}"); await Tap(458, 260); await Task.Delay(700); Save("c-keyboard"); return;
             }
             if (Environment.GetEnvironmentVariable("AX310_TEST") == "link") { web.Mute(); for (int i = 0; i < 25; i++) { await Task.Delay(1000); if (web.State is not null) break; } await Task.Delay(6000); Save("link"); File.WriteAllText(Path.Combine(dir, "link.txt"), $"{web.State}"); return; }
             await Task.Delay(1200); Save("1-mixer"); await Swipe(700, 250, 480, 250); Save("2-mid-swipe"); Lift(480, 250); await Task.Delay(700); Save("3-after-swipe");
