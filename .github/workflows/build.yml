@@ -16,6 +16,7 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - run: dotnet publish src -c Release -o app
+      - run: ./installer/build.ps1 app Knobwave-Setup.exe
   # Builds the ready-made download from the released source and attaches it.
   download:
     if: github.event_name == 'release'
@@ -27,8 +28,10 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      - run: dotnet publish src -c Release --self-contained true -p:DebugType=none -o Sixdeck
-      - run: Copy-Item LICENSE, NOTICE.md Sixdeck; Copy-Item chrome-extension Sixdeck/chrome-extension -Recurse; Compress-Archive Sixdeck Sixdeck-win-x64.zip
-      - run: gh release upload $env:GITHUB_REF_NAME Sixdeck-win-x64.zip --clobber
+      - run: dotnet publish src -c Release --self-contained true -p:DebugType=none -o Knobwave
+      - run: Copy-Item LICENSE, NOTICE.md Knobwave; Copy-Item chrome-extension Knobwave/chrome-extension -Recurse; Compress-Archive Knobwave Knobwave-win-x64.zip
+      - run: ./installer/build.ps1 Knobwave Knobwave-Setup.exe
+      - run: ./Knobwave-Setup.exe /quiet /nostart /dir=C:\trial | Out-Default; if (!(Test-Path C:\trial\Knobwave.exe)) { exit 1 }
+      - run: gh release upload $env:GITHUB_REF_NAME Knobwave-Setup.exe Knobwave-win-x64.zip --clobber
         env:
           GH_TOKEN: ${{ github.token }}
