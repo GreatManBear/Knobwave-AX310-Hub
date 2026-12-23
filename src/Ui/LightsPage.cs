@@ -28,7 +28,8 @@ sealed class LightsPage(Engine e) : Page(e)
         {
             for (int i = 0; i < Themes.All.Length; i++) { var th = Themes.All[i]; var r = Theme(i); c.Box(r, th.Colour); if (th.Name == Themes.Current.Name) c.Glyph(Icons.Check, r.MidX, r.MidY - 10, 24, Draw.OnAccent); c.Label(th.Name, r.MidX, r.Bottom - 12, 16, Draw.OnAccent, true, SKTextAlign.Center); }
             Slider(c, Panel, "Screen brightness", $"{g.ScreenBrightness}%", (g.ScreenBrightness - 25) / 75f);
-            c.Box(Tune, Draw.Raised); c.Label("Picture timing", 44, 369, 20, Draw.Text, true); c.Label(g.SteadyPictures ? $"Tuned to {g.MaxFps:0.00} a second" : "Lines across moving pictures? Tune them here", 756, 368, 17, Draw.Dim, false, SKTextAlign.Right); return;
+            c.Box(Tune, Draw.Raised); c.Label("Picture timing", 44, 369, 20, Draw.Text, true); c.Label(g.SteadyPictures ? $"Tuned to {g.MaxFps:0.00} a second" : "Lines across moving pictures? Tune them here", 756, 368, 17, Draw.Dim, false, SKTextAlign.Right);
+            Switch(c, "Dim when nobody is here, off with the PC's screens", g.RestWhenAway); return;
         }
         c.Label("Effect", 24, 90, 17, Draw.Dim); string now = Now;
         for (int i = 0; i < Effects.Length; i++) { var r = Effect(i); bool on = Effects[i] == now; c.Box(r, on ? Draw.Accent : Draw.Raised); c.Label(Effects[i] == "Page" ? "Show the page" : Effects[i], r.MidX, r.MidY + 6, 17, on ? Draw.OnAccent : Draw.Text, true, SKTextAlign.Center, r.Width - 8); }
@@ -41,7 +42,11 @@ sealed class LightsPage(Engine e) : Page(e)
         else if (now == "Leave as is") c.Wrapped("The strip keeps whatever it was last told.", 24, 262, 18, Draw.Dim, 740, 2, 24);
         if (LightShow.Moves(now) && now != "Music") Slider(c, Speed, "Speed", g.LightSpeed.ToString(), (g.LightSpeed - 1) / 9f);
         if (now is not ("Off" or "Windows" or "Leave as is")) Slider(c, Bright, "Brightness, all lights", $"{g.LightBrightness}%", (g.LightBrightness - 10) / 90f);
-        if (zone == 0) { c.Box(Red, Draw.Panel); c.Label("Turn the strip red while the mic is muted", 44, 441, 19, Draw.Text); var s = new SKRect(702, 418, 758, 450); c.Box(s, g.RedWhenMuted ? Draw.Accent : Draw.Line, 16); c.DrawCircle(g.RedWhenMuted ? 742 : 718, 434, 12, Draw.Fill(g.RedWhenMuted ? Draw.OnAccent : Draw.Text)); }
+        if (zone == 0) Switch(c, "Turn the strip red while the mic is muted", g.RedWhenMuted);
+    }
+    static void Switch(SKCanvas c, string text, bool on)
+    {
+        c.Box(Red, Draw.Panel); c.Label(text, 44, 441, 19, Draw.Text); var s = new SKRect(702, 418, 758, 450); c.Box(s, on ? Draw.Accent : Draw.Line, 16); c.DrawCircle(on ? 742 : 718, 434, 12, Draw.Fill(on ? Draw.OnAccent : Draw.Text));
     }
     static void Slider(SKCanvas c, SKRect r, string name, string value, float at)
     {
@@ -65,7 +70,7 @@ sealed class LightsPage(Engine e) : Page(e)
         }
         if (t.Phase != TouchPhase.Down) return; if (t.X > 700 && t.Y < 80) { E.Back(); return; }
         for (int i = 0; i < 4; i++) if (Zone(i).Contains(t.X, t.Y)) { zone = i; return; }
-        if (zone == 3) { for (int i = 0; i < Themes.All.Length; i++) if (Theme(i).Contains(t.X, t.Y)) g.Theme = Themes.All[i].Name; if (Tune.Contains(t.X, t.Y)) { E.OpenTuning(); return; } }
+        if (zone == 3) { for (int i = 0; i < Themes.All.Length; i++) if (Theme(i).Contains(t.X, t.Y)) g.Theme = Themes.All[i].Name; if (Tune.Contains(t.X, t.Y)) { E.OpenTuning(); return; } if (Red.Contains(t.X, t.Y)) g.RestWhenAway = !g.RestWhenAway; }
         else
         {
             for (int i = 0; i < Effects.Length; i++) if (Effect(i).Contains(t.X, t.Y)) { if (zone == 0) g.LightStrip = Effects[i]; else if (zone == 1) g.ButtonLights = Effects[i]; else g.RingLights = Effects[i]; }

@@ -47,7 +47,7 @@ sealed class Engine : IDisposable
         float x = 4; tabEnds = [.. pages.Select(p => x += Math.Max(pages.Length > 7 ? 56 : 60, Draw.Measure(p.Name, 19, true) + (pages.Length > 7 ? 23 : 31)))]; TabMids = [.. tabEnds.Select((end, i) => (int)((i == 0 ? 4 : tabEnds[i - 1]) + end) / 2)];
         google.Said += s => Toast(s, 3); _ = Task.Run(WindowCapture.Warm);
         page = pages.FirstOrDefault(p => p.Name.Equals(Config.Current.StartPage, StringComparison.OrdinalIgnoreCase)) ?? pages[0];
-        deck.NextLight = () => show.Next(Now); deck.Event += e => Post(() => Handle(e));
+        deck.NextLight = held => show.Next(Now, held); deck.Event += e => Post(() => Handle(e));
         audio.Changed += Wake; data.Changed += Wake; web.Changed += Wake; sites.Changed += Wake; google.Changed += Wake; chrome.Changed += Wake; home.Changed += Wake; Config.Changed += Redraw; Config.Changed += () => Post(Lights); windows.Changed += () => Post(Lights);
         Microsoft.Win32.SystemEvents.SessionSwitch += OnSession;
         chrome.PlayRequested += (url, t) => Post(() => PlayOnDeck(url, t));
@@ -113,23 +113,24 @@ sealed class Engine : IDisposable
                 double toastLeft = toastAt + toastFor - Now; if (toastAt > 0 && toastLeft <= 0) { toastAt = -10; dirty = true; }
 
                 double gap = Volatile.Read(ref due) - cost - .003 - Now; // as late as possible, so the picture is fresh when it leaves
-                if (dirty && Deck.Connected && Volatile.Read(ref pending) is null && gap <= 0)
+                if (rest.Now == Shade.Dim) gap = Math.Max(gap, drawnAt + .25 - Now); // nobody is looking: four pictures a second at most
+                if (dirty && rest.Now != Shade.Dark && Deck.Connected && Volatile.Read(ref pending) is null && gap <= 0)
                 {
-                    dirty = false; double start = Now;
+                    dirty = false; double start = Now; if (start - drawnAt < .5) movingAt = start; drawnAt = start;
                     Paint(surface.Canvas); surface.Canvas.Flush();
                     using var pix = surface.PeekPixels();
                     using var jpg = pix.Encode(new SKJpegEncoderOptions(Config.Current.JpegQuality, SKJpegEncoderDownsample.Downsample420, SKJpegEncoderAlphaOption.Ignore));
-                    Volatile.Write(ref pending, jpg.ToArray()); send.Set();
+                    if (!jpg.AsSpan().SequenceEqual(shown) || start - shownFrom > 30) { shownFrom = start; Volatile.Write(ref pending, shown = jpg.ToArray()); send.Set(); } // the deck keeps its picture, so the same one is not sent twice
                     double took = Now - start; drawMs += took * 1000; cost = Math.Min(.018, Math.Max(took, cost * .97));
                     if (++frames % 5000 == 0) { Log.Write($"5000 frames, {drawMs / 5000:0.0} ms to draw each"); drawMs = 0; }
                 }
-                wait = Math.Min(page.WaitMs, (60 - clock.Second) * 1000 + 20);
+                wait = Math.Min(Math.Min(rest.Now == Shade.Bright ? page.WaitMs : Math.Max(250, page.WaitMs), rest.WaitMs(Now, lastUse)), (60 - clock.Second) * 1000 + 20);
                 if (pressedAt > 0 && !pressing) wait = Math.Min(wait, 60); if (heldSince > 0) wait = Math.Min(wait, 60); if (TimerEnds > 0) wait = Math.Min(wait, (int)Math.Clamp(TimerLeft * 1000 + 5, 1, 60000));
                 if (show.Animated) wait = Math.Min(wait, (int)Math.Clamp((shownAt + LightStep - Now) * 1000 + 1, 1, 95));
                 if (watched.Count > 0) wait = Math.Min(wait, 500); if (toastAt > 0) wait = Math.Min(wait, (int)(toastLeft * 1000) + 10);
-                if (dirty)
+                if (dirty && rest.Now != Shade.Dark)
                 {
-                    if (!Deck.Connected) wait = 1000;
+                    if (!Deck.Connected) wait = 1000; else if (rest.Now == Shade.Dim) wait = Math.Min(wait, (int)Math.Clamp((drawnAt + .25 - Now) * 1000 + 1, 1, 250));
                     else if (Volatile.Read(ref pending) is null) { double left = Volatile.Read(ref due) - cost - .003 - Now; if (left > 0) timer.Wait(signal, Math.Min(left, .1)); continue; }
                     else wait = 100; // the sender signals when it takes the waiting picture
                 }
@@ -152,13 +153,13 @@ sealed class Engine : IDisposable
 
     void Handle(DeckEvent e)
     {
-        if (e is DeckSoundRead) { dirty = true; return; } lastUse = Now;
+        if (e is DeckSoundRead) { dirty = true; return; } if (e is not DeckConnected) lastUse = Now;
         if (page == clock && clock.Locked && e is not (DeckConnected or KnobTurned or KnobPushed)) return;
         if (page == clock && clock.Idle && e is ButtonPressed or KnobTurned or KnobPushed) { bool was = clock.Idle && !clock.Locked; if (was && page == clock) { Back(); if (e is ButtonPressed) return; } }
         if (e is KnobTurned or KnobPushed) show.Turned(e is KnobTurned a ? a.Knob : ((KnobPushed)e).Knob, Now);
         switch (e)
         {
-            case DeckConnected: show.Reset(); Lights(); dirty = true; break;
+            case DeckConnected: show.Reset(); rest.Forget(); shown = null; Lights(); dirty = true; break;
             case ButtonReleased r when Pressed(r.Button) is { Length: > 0 } own: if (r.Button == heldButton) { heldSince = -1; heldButton = -1; Actions.Run(this, own); dirty = true; } break;
             case ButtonPressed b when Pressed(b.Button) != "": heldButton = b.Button; heldSince = Now; break; // your own action, on release, so holding stays possible
             case ButtonReleased r: if (r.Button == heldButton) { heldSince = -1; heldButton = -1; if (r.Button == 3) PlayPause(); } break;
@@ -218,11 +219,28 @@ sealed class Engine : IDisposable
         for (int i = watched.Count - 1; i >= 0; i--) { var (x, want, no, at) = watched[i]; if (Outcome(x, want, no, at) is { } say) { watched.RemoveAt(i); Toast(say, 4); } }
     }
 
+    /// Nobody there: less light, fewer pictures, and in the dark none at all.
+    readonly Rest rest = new(); double drawnAt, movingAt = -99, shownFrom; byte[]? shown; bool sleptOnClock;
+    public Shade Shade => rest.Now; public void ScreensOff(bool off) => Post(() => { rest.Screens(off, Now); }); public void Night(bool on) => Post(() => { rest.Night(on, Now); });
+    /// For the tests: as if the deck had not been touched for this long.
+    public void Forget(double seconds) => Post(() => lastUse = Now - seconds);
+    void Dim()
+    {
+        var was = rest.Now; var now = rest.Decide(Now, lastUse, page.FullScreen && pages.Contains(page) && Now - movingAt < 20);
+        if (now != was)
+        {
+            Log.Write(now == Shade.Bright ? "somebody is back" : $"nobody there: {was} -> {now}"); Audio.Calm = now != Shade.Bright; dirty = true;
+            if (now == Shade.Dark && page != clock) { Open(clock); clock.Idle = sleptOnClock = true; } // lets go of video, cameras and meters
+            else if (was == Shade.Dark && sleptOnClock) { sleptOnClock = false; if (page == clock && clock.Idle && !clock.Locked) Back(); }
+            Lights();
+        }
+        if (Deck.Connected) rest.Step(Now, Deck.Send);
+    }
     /// Things that happen without anyone touching the page.
     void Background()
     {
-        Announce();
-        if (TimerEnds > 0 && Now >= TimerEnds) { TimerEnds = -1; flashUntil = Now + 8; Toast("Time is up"); System.Media.SystemSounds.Exclamation.Play(); Lights(); }
+        Announce(); Dim();
+        if (TimerEnds > 0 && Now >= TimerEnds) { TimerEnds = -1; flashUntil = Now + 8; Toast("Time is up"); System.Media.SystemSounds.Exclamation.Play(); lastUse = Now; Lights(); }
         if (flashUntil > 0 && Now > flashUntil) { flashUntil = -1; Lights(); }
         if (show.Animated && (Now - shownAt >= LightStep - .001 || Now - turned.Max() < DialTime && Dials() is { } d && dials is not null && !d.SequenceEqual(dials))) Lights();
         if (Audio.State.Mic is { } m && m.Muted != micMuted) { micMuted = m.Muted; Lights(); }
@@ -247,7 +265,7 @@ sealed class Engine : IDisposable
     public void Lights()
     {
         if (!Deck.Connected) return; shownAt = Now; var w = windows.Now; int at = pages.Contains(page) ? Math.Min(2, Array.IndexOf(pages, page)) : -1; SKColor[]? own = null;
-        show.Update(new(at, micMuted == true, flashUntil > 0, Now, Audio.State.Master is { Muted: false } ? Audio.Level : 0, (w.On, w.Colour, w.Effect, w.Speed), own, dials = Dials()), Config.Current, Themes.Current.Led); Deck.Relight();
+        show.Update(new(at, micMuted == true, flashUntil > 0, Now, Audio.State.Master is { Muted: false } ? Audio.Level : 0, (w.On, w.Colour, w.Effect, w.Speed), own, dials = Dials(), rest.Lights), Config.Current, Themes.Current.Led); Deck.Relight();
         Audio.Listening = show.Listens;
     }
 
