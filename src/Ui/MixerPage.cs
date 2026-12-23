@@ -1,0 +1,169 @@
+using AX310Hub.Audio; using AX310Hub.Deck;
+using SkiaSharp;
+namespace AX310Hub.Ui;
+
+/// Mic and master stay on the left; the apps beside them slide under your finger. Drag up or down to set a level,
+/// sideways to scroll, tap the bottom to mute, and tap the Mic or Master icon to choose the device.
+sealed class MixerPage(Engine e) : Page(e)
+{
+    public override string Name => "Mixer";
+    const float W = 800f / 6, Top = 150, Bottom = 372, Left = W * 2; const int MuteTop = 412, RowH = 64;
+    /// First app shown, which is the one on knob 3.
+    public int First { get; private set; }
+    float pos, finger, dragFrom; double lastTick; AudioState? last; readonly Dictionary<string, float> peaks = []; bool animating;
+    int downX, downY, lastY, lastX; double lastMove; float speed; string? grabbed; enum Drag { None, Level, Scroll } Drag drag;
+    string? picker; int pickScroll, pickFrom; // "mic" or "master" while choosing a device, "deck" for the deck's own sockets
+    DeckLevel? deckGrab; int deckFrom;
+
+    int MaxFirst => Math.Max(0, E.Audio.State.Apps.Count - 4);
+    public override void Enter() { E.Audio.Fast = true; last = null; picker = null; }
+    public override void Leave() => E.Audio.Fast = false;
+    bool falling, metersMoved; double metersDrawn; const double MeterGap = .08; // meters alone redraw at 12 a second, touch at full speed
+    public override int WaitMs => animating ? 25 : falling || metersMoved ? 80 : 60000; // otherwise woken by the audio service
+
+    public override bool Tick()
+    {
+        double now = Engine.Now; float dt = (float)Math.Min(.1, now - lastTick); lastTick = now; bool changed = false;
+        First = Math.Clamp(First, 0, MaxFirst);
+        if (drag != Drag.Scroll && Math.Abs(pos - First) > .001f) { pos += (First - pos) * Math.Min(1, dt * 14); if (Math.Abs(pos - First) < .004f) pos = First; changed = true; }
+        // The deck reports a finger 10 to 20 times a second, so glide between reports instead of jumping.
+        if (drag == Drag.Scroll && picker is null && Math.Abs(pos - finger) > .002f) { pos += (finger - pos) * Math.Min(1, dt * 28); changed = true; }
+        animating = pos != First && drag != Drag.Scroll || drag == Drag.Scroll && Math.Abs(pos - finger) > .002f;
+
+        var s = E.Audio.State; if (s != last) { changed |= last is null || Look(s) != Look(last); last = s; }
+        falling = false;
+        foreach (var ch in Channels(s))
+        {
+            float old = peaks.GetValueOrDefault(ch.Key), n = ch.Peak > old ? ch.Peak : Math.Max(ch.Peak, old - dt * 1.4f);
+            if (n != old) { peaks[ch.Key] = n; if (n > ch.Peak) falling |= n > .01f; if (Pixels(n) != Pixels(old)) metersMoved = true; } // skip moves too small to see
+        }
+        if (metersMoved && now - metersDrawn >= MeterGap) changed = true;
+        if (changed) { metersMoved = false; metersDrawn = now; }
+        return changed;
+    }
+    static int Pixels(float p) => (int)(MathF.Sqrt(Math.Clamp(p, 0, 1)) * 55);
+    /// Everything the page draws except the meters.
+    static string Look(AudioState s) => string.Join("|", Channels(s).Select(c => $"{c.Key}{c.Name}{c.Volume:0.000}{c.Muted}{c.Active}")) + string.Join("|", s.Outputs.Concat(s.Inputs).Select(d => d.Id + d.IsDefault));
+    static IEnumerable<Channel> Channels(AudioState s) { if (s.Mic is { } a) yield return a; if (s.Master is { } b) yield return b; foreach (var c in s.Apps) yield return c; }
+
+    public override void Paint(SKCanvas c)
+    {
+        var s = E.Audio.State;
+        if (s.Mic is { } mic) Strip(c, 0, mic); if (s.Master is { } master) Strip(c, W, master);
+        c.DrawRect(Left - 1, 72, 2, 390, Draw.Fill(Draw.Line));
+        if (picker is not null) { PaintPicker(c); return; }
+        c.Save(); c.ClipRect(new SKRect(Left + 1, 56, 800, 480));
+        for (int i = 0; i < s.Apps.Count; i++) { float x = Left + (i - pos) * W; if (x > -W + Left && x < 800) Strip(c, x, s.Apps[i]); }
+        c.Restore();
+        if (s.Apps.Count == 0) c.Label("Apps show up here when they play sound", 533, 260, 19, Draw.Dim, false, SKTextAlign.Center);
+        if (s.Apps.Count > 4)
+        {   // scroll position, where the eye already is when swiping
+            float total = 160, w = total * 4 / s.Apps.Count, x0 = (Left + 800) / 2 - total / 2;
+            c.Box(new SKRect(x0, 472, x0 + total, 476), Draw.Raised, 2); float at = Math.Clamp(pos, 0, MaxFirst) / s.Apps.Count * total; c.Box(new SKRect(x0 + at, 472, x0 + at + w, 476), Draw.Accent, 2);
+        }
+    }
+
+    void Strip(SKCanvas c, float x, Channel ch)
+    {
+        float mid = x + W / 2; bool device = ch.Key is "mic" or "master";
+        if (device) { c.Glyph(ch.Key == "mic" ? Icons.Mic : Icons.Volume, mid - 8, 88, 32, ch.Colour); c.Glyph(Icons.Down, mid + 22, 90, 12, picker == ch.Key ? Draw.Accent : Draw.Dim); }
+        else c.AppIcon(ch.Icon, ch.Name, SKRect.Create(mid - 20, 68, 40, 40), ch.Colour);
+        c.Label(ch.Name, mid, 134, 17, ch.Active ? Draw.Text : Draw.Dim, true, SKTextAlign.Center, W - 12);
+
+        var col = ch.Muted ? Draw.Dim : ch.Colour; float y = Bottom - (Bottom - Top) * ch.Volume;
+        c.Box(new SKRect(mid - 14, Top, mid + 14, Bottom), Draw.Raised, 14);
+        if (ch.Volume > .005f) { c.Save(); using var rr = new SKRoundRect(new SKRect(mid - 14, Top, mid + 14, Bottom), 14); c.ClipRoundRect(rr, antialias: true); c.DrawRect(mid - 14, y, 28, Bottom - y, Draw.Fill(col)); c.Restore(); }
+        c.Box(new SKRect(mid - 24, y - 5, mid + 24, y + 5), Draw.Text, 5);
+        c.Box(new SKRect(mid + 32, Top, mid + 37, Bottom), Draw.Panel, 2);
+        float p = MathF.Sqrt(Math.Clamp(peaks.GetValueOrDefault(ch.Key), 0, 1)) * (ch.Key == "mic" ? 1 : ch.Volume); if (ch.Muted) p = 0;
+        if (p > .01f) c.Box(new SKRect(mid + 32, Bottom - (Bottom - Top) * p, mid + 37, Bottom), p > .97f ? Draw.Down : Draw.Up, 2);
+        c.Label($"{ch.Volume * 100:0}%", mid, 402, 20, ch.Muted ? Draw.Dim : Draw.Text, true, SKTextAlign.Center);
+        c.Box(new SKRect(x + 14, MuteTop, x + W - 14, 464), ch.Muted ? Draw.Down : Draw.Raised, 12);
+        c.Glyph(ch.Key == "mic" ? (ch.Muted ? Icons.MicOff : Icons.Mic) : ch.Muted ? Icons.Mute : Icons.Volume, mid, MuteTop + 26, 22, ch.Muted ? Draw.Bg : Draw.Dim);
+    }
+
+    IReadOnlyList<Endpoint> Devices => picker == "mic" ? E.Audio.State.Inputs : E.Audio.State.Outputs;
+    static readonly SKRect DeckPill = new(606, 62, 744, 100);
+    void PaintDeck(SKCanvas c)
+    {
+        c.Label("Sockets on the deck", Left + 20, 88, 19, Draw.Text, true); c.Glyph(Icons.Close, 772, 82, 18, Draw.Dim);
+        if (E.Deck.Sound is not { } s) { c.Label("Asking the deck…", (Left + 800) / 2, 260, 19, Draw.Dim, false, SKTextAlign.Center); return; }
+        foreach (var l in Enum.GetValues<DeckLevel>())
+        {
+            float mid = Left + 89 + (int)l * 178, v = s[l] / (float)DeckSound.Max(l), y = Bottom - (Bottom - Top) * v;
+            c.Glyph(l == DeckLevel.MicGain ? Icons.Mic : l == DeckLevel.Headphones ? "\uE7F6" : Icons.Volume, mid, 122, 24, Draw.Accent);
+            c.Box(new SKRect(mid - 14, Top, mid + 14, Bottom), Draw.Raised, 14); if (v > .02f) c.Box(new SKRect(mid - 14, Math.Min(y, Bottom - 28), mid + 14, Bottom), Draw.Accent, 14); c.Box(new SKRect(mid - 24, y - 5, mid + 24, y + 5), Draw.Text, 5);
+            c.Label($"{v * 100:0}%", mid, 402, 20, Draw.Text, true, SKTextAlign.Center); c.Label(l switch { DeckLevel.Headphones => "Headphones", DeckLevel.LineOut => "Line out", _ => "Mic gain" }, mid, 432, 18, Draw.Dim, false, SKTextAlign.Center);
+        }
+    }
+    void TouchDeck(TouchEvent t)
+    {
+        if (t.Phase == TouchPhase.Down) { deckGrab = null; if (E.Deck.Sound is { } s && t.Y > 104) { deckGrab = (DeckLevel)Math.Clamp((int)((t.X - Left) / 178), 0, 2); deckFrom = s[deckGrab.Value]; } }
+        else if (t.Phase == TouchPhase.Move && deckGrab is { } g) { int v = Math.Clamp(deckFrom + (int)MathF.Round((downY - t.Y) / (Bottom - Top) * DeckSound.Max(g)), 0, DeckSound.Max(g)); if (E.Deck.Sound![g] != v) { E.Deck.SetSound(g, v); E.Redraw(); } }
+        else if (t.Phase == TouchPhase.Up && downY < 104) { picker = null; E.Redraw(); }
+    }
+    void PaintPicker(SKCanvas c)
+    {
+        if (picker == "deck") { PaintDeck(c); return; }
+        c.Box(DeckPill, Draw.Raised, 19); c.Label("Deck sockets", DeckPill.MidX, DeckPill.MidY + 6, 16, Draw.Text, true, SKTextAlign.Center);
+        c.Label(picker == "mic" ? "Microphone" : "Play sound through", Left + 20, 88, 19, Draw.Text, true); c.Glyph(Icons.Close, 772, 82, 18, Draw.Dim);
+        c.Save(); c.ClipRect(new SKRect(Left + 1, 104, 800, 480));
+        for (int i = 0; i < Devices.Count; i++)
+        {
+            var d = Devices[i]; var r = SKRect.Create(Left + 14, 106 + i * RowH - pickScroll, 800 - Left - 28, RowH - 8); if (r.Bottom < 100 || r.Top > 480) continue;
+            c.Box(r, d.IsDefault ? Draw.Raised : Draw.Panel); if (d.IsDefault) c.Glyph(Icons.Check, r.Right - 28, r.MidY, 20, Draw.Accent);
+            c.Label(d.Name, r.Left + 16, r.Top + 24, 18, Draw.Text, true, max: 420); c.Label(d.Device, r.Left + 16, r.Top + 45, 15, Draw.Dim, max: 420);
+        }
+        c.Restore();
+    }
+
+    public override bool Reselect()
+    {
+        if (picker is not null) picker = null; else First = First >= MaxFirst ? 0 : Math.Min(MaxFirst, First + 4);
+        E.Redraw(); return true;
+    }
+
+    public override void Touch(TouchEvent t)
+    {
+        if (t.Phase == TouchPhase.Down)
+        {
+            downX = lastX = t.X; downY = lastY = t.Y; drag = Drag.None; speed = 0; lastMove = Engine.Now; dragFrom = finger = pos; pickFrom = pickScroll;
+            if (picker == "deck" && t.X > Left) { TouchDeck(t); return; }
+            var s = E.Audio.State; int i = (int)Math.Floor((t.X - Left) / W + pos);
+            grabbed = t.X < W ? s.Mic?.Key : t.X < Left ? s.Master?.Key : picker is null && i >= 0 && i < s.Apps.Count ? s.Apps[i].Key : null;
+            return;
+        }
+        if (picker == "deck" && downX > Left) { TouchDeck(t); return; }
+        int dx = t.X - downX, dy = t.Y - downY; bool overList = picker is not null && downX > Left;
+        if (t.Phase == TouchPhase.Move)
+        {
+            if (drag == Drag.None)
+            {
+                if (overList) { if (Math.Abs(dy) > 12) drag = Drag.Scroll; }
+                else if (Math.Abs(dx) > 14 && Math.Abs(dx) > Math.Abs(dy) && downX > Left) drag = Drag.Scroll;
+                else if (Math.Abs(dy) > 10 && Math.Abs(dy) >= Math.Abs(dx) && downY < MuteTop && grabbed is not null) { drag = Drag.Level; lastY = t.Y; }
+            }
+            if (overList && drag == Drag.Scroll) { pickScroll = Math.Clamp(pickFrom - dy, 0, Math.Max(0, Devices.Count * RowH - 370)); E.Redraw(); }
+            else if (drag == Drag.Scroll)
+            {
+                double now = Engine.Now; float dt = (float)Math.Max(.005, now - lastMove); speed = speed * .4f + -(t.X - lastX) / W / dt * .6f; lastX = t.X; lastMove = now;
+                finger = dragFrom - dx / W; if (finger < 0) finger *= .35f; else if (finger > MaxFirst) finger = MaxFirst + (finger - MaxFirst) * .35f; // soft ends
+                E.Redraw();
+            }
+            else if (drag == Drag.Level) { E.Audio.Change(grabbed!, (lastY - t.Y) / (Bottom - Top)); lastY = t.Y; }
+            return;
+        }
+        if (drag == Drag.Scroll && !overList) First = Math.Clamp((int)MathF.Round(finger + Math.Clamp(speed * .18f, -3, 3)), 0, MaxFirst);
+        else if (drag == Drag.None && Math.Abs(dx) < 20 && Math.Abs(dy) < 20)
+        {
+            if (overList)
+            {
+                int i = (downY - 106 + pickScroll) / RowH;
+                if (DeckPill.Contains(downX, downY)) { picker = "deck"; E.Deck.ReadSound(); } else if (downY < 104) picker = null; else if (i < Devices.Count) { E.Audio.SetDefault(Devices[i].Id, picker == "mic"); picker = null; }
+            }
+            else if (downX < Left && downY < 142) { string k = downX < W ? "mic" : "master"; picker = picker == k ? null : k; pickScroll = 0; }
+            else if (downY >= MuteTop - 4 && grabbed is not null) E.Audio.ToggleMute(grabbed);
+        }
+        drag = Drag.None; lastTick = Engine.Now; E.Redraw();
+    }
+}
