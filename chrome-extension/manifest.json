@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Play on Knobwave",
-  "version": "1.1",
+  "version": "1.2",
+  "minimum_chrome_version": "140",
   "description": "Sends the video you are watching to your AX310.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxU4CxvKtXw5DvOfXuy1JpU6IzbTJDMsXaujiJZcQfeWTsLLvuGYb9hHYq88gcz7DMqCZ7F9TPGC9bxb4h40pwul8tzWy0VpdHyCkdMp0uw9mWjNmQZvd3t/QbYpHlUzU8t+vf7mASRad6Kw79m3v+uJluhIecrnTXMcBRCGHvzZ42MPiC/Ib25oJAUTOvSW5YsLMF5Zj2kzh9oRbYgowxe+gvFqBq7P6B7N4+Fd/x7mwERv5v+6f3eiIByFmIydMwFpdjbPKZiDnshytxFYvi2hZ9NT5R93apVNJgt5fjgCvRg/kM3CdPgmrY9ni8KuRu8Bx6io5EMQAPj9cAO6Y5QIDAQAB",
   "permissions": [

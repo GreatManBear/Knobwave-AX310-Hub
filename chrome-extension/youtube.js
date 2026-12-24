@@ -33,8 +33,69 @@ function report(gone) {
   const key = playing ? location.href + Math.round(v.currentTime / 5) + '/' + volume() : ''; if (key === last) return; last = key;
   send('/now', playing ? { url: location.href, title: title(), time: v.currentTime, playing: true, volume: volume() } : {});
 }
-for (const e of ['playing', 'pause', 'seeked', 'ended', 'volumechange']) document.addEventListener(e, () => { addButton(); report(false); }, true);
-document.addEventListener('yt-navigate-finish', () => { addButton(); report(false); });
-window.addEventListener('pagehide', () => report(true));
+
+// ---- The line to Knobwave. It is open while a video plays; the picture is only sent while the deck shows it.
+const id = crypto.randomUUID(); let port = null, live = 0, quality = .85, grabbing = null, told = 0;
+function link() {
+  if (port || !chrome.runtime?.id) return;
+  port = chrome.runtime.connect({ name: 'video' }); port.onMessage.addListener(order); tell();
+  port.onDisconnect.addListener(() => { port = null; if (live) setTimeout(link, 500); }); // the extension fell asleep
+}
+function tell() {
+  if (!port) return; const v = video(); told = performance.now();
+  port.postMessage({ id, url: location.href, title: title(), video: !!v && watching(), time: v?.currentTime ?? 0, duration: Number.isFinite(v?.duration) ? v.duration : 0, playing: !!v && !v.paused, rate: v?.playbackRate ?? 1, captions: captions()?.getAttribute('aria-pressed') === 'true' });
+}
+const captions = () => document.querySelector('.ytp-subtitles-button');
+function order(m) {
+  const v = video();
+  switch (m.do) {
+    case 'start': quality = m.quality / 100; live++; grab(); break;
+    case 'stop': live = 0; release(); break;
+    case 'play': v?.play().catch(() => {}); break;
+    case 'pause': v?.pause(); break;
+    case 'seek': if (v) v.currentTime = Math.max(0, Math.min(m.time, v.duration || m.time)); break;
+    case 'speed': if (v) { const s = [1, 1.25, 1.5, 2]; v.playbackRate = s[(s.indexOf(v.playbackRate) + 1) % s.length]; } break;
+    case 'captions': captions()?.click(); setTimeout(tell, 100); break;
+    case 'next': document.querySelector('.ytp-next-button')?.click(); break;
+  }
+}
+// The pictures come from the video as it plays, not from the screen: no page around it, and also when the tab is covered or behind another.
+const canvas = Object.assign(document.createElement('canvas'), { width: 800, height: 480 }), pen = canvas.getContext('2d', { alpha: false });
+function show(picture, w, h) {
+  const k = Math.min(800 / w, 480 / h); pen.fillRect(0, 0, 800, 480); pen.drawImage(picture, (800 - w * k) / 2, (480 - h * k) / 2, w * k, h * k); subtitles();
+  // toDataURL and not convertToBlob: that one is held back to one a second once the tab has been hidden for ten (measured 2026-12-24).
+  port?.postMessage({ picture: canvas.toDataURL('image/jpeg', quality).slice(23) });
+}
+// Subtitles lie over the video in the page, so they are written again.
+function subtitles() {
+  const lines = [...document.querySelectorAll('#movie_player .caption-visual-line')].map(l => l.textContent.trim()).filter(t => t).slice(-3); if (!lines.length) return;
+  pen.font = '500 26px Roboto, sans-serif'; pen.textAlign = 'center';
+  lines.forEach((t, i) => { const y = 448 - (lines.length - 1 - i) * 36, w = Math.min(780, pen.measureText(t).width + 20); pen.fillStyle = '#000b'; pen.fillRect(400 - w / 2, y - 26, w, 36); pen.fillStyle = '#fff'; pen.fillText(t, 400, y, 770); });
+  pen.fillStyle = '#000';
+}
+const release = () => { grabbing?.track.stop(); grabbing = null; };
+async function grab() {
+  const v = video(); if (!live || !v?.videoWidth) return; release();
+  try {
+    const still = () => show(v, v.videoWidth, v.videoHeight); still(); // also when it is paused
+    const stream = v.captureStream(); for (const t of stream.getAudioTracks()) { t.stop(); stream.removeTrack(t); }
+    const track = stream.getVideoTracks()[0]; if (!track || !live) return; const mine = grabbing = { track, still };
+    const reader = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader(); let at = -1e9;
+    while (grabbing === mine) {
+      const { value: f, done } = await reader.read(); if (done) break;
+      if (f.timestamp - at < 28000 && f.timestamp >= at) { f.close(); continue; } at = f.timestamp; // the deck shows 30 a second
+      try { show(f, f.displayWidth, f.displayHeight); } finally { f.close(); }
+    }
+    track.stop(); if (grabbing === mine) grabbing = null; // another video began; its own start calls again
+  } catch (e) { release(); port?.postMessage({ fail: String(e) }); }
+}
+
+for (const e of ['playing', 'pause', 'seeked', 'ended', 'volumechange', 'ratechange']) document.addEventListener(e, () => {
+  addButton(); report(false); const v = video(); if (watching() && v && !v.paused) link(); tell();
+  if (live) if (!grabbing) grab(); else if (v?.paused) grabbing.still();
+}, true);
+document.addEventListener('timeupdate', () => { if (performance.now() - told > 12000) { link(); tell(); } }, true);
+document.addEventListener('yt-navigate-finish', () => { addButton(); report(false); tell(); });
+window.addEventListener('pagehide', () => { report(true); port?.disconnect(); port = null; live = 0; });
 chrome.runtime.onMessage.addListener((m, _, reply) => { if (m === 'play-on-deck') { if (!watching()) { reply(null); return; } playOnDeck().then(reply); return true; } });
 addButton();

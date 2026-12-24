@@ -22,6 +22,8 @@ abstract class Page(Engine e)
     public virtual bool Reselect() => false;
     /// A knob was turned. True if the page used it instead of the volume.
     public virtual bool Knob(int knob, int delta) => false;
+    /// A finished picture that is the whole page right now, so nothing has to be drawn.
+    public virtual byte[]? Picture => null;
     /// The page uses the knobs for something without an end.
     public virtual bool Turns => false;
 }
@@ -120,9 +122,8 @@ sealed class Engine : IDisposable
                 if (dirty && rest.Now != Shade.Dark && Deck.Connected && Volatile.Read(ref pending) is null && gap <= 0)
                 {
                     dirty = false; double start = Now; if (start - drawnAt < .5) movingAt = start; drawnAt = start;
-                    Paint(surface.Canvas); surface.Canvas.Flush();
-                    using var pix = surface.PeekPixels();
-                    byte[] jpg = Compress(pix);
+                    byte[] jpg; if (toastAt <= 0 && pressedAt <= 0 && page.Picture is { } whole) jpg = whole;
+                    else { Paint(surface.Canvas); surface.Canvas.Flush(); using var pix = surface.PeekPixels(); jpg = Compress(pix); }
                     if (!jpg.AsSpan().SequenceEqual(shown) || start - shownFrom > 30) { shownFrom = start; Volatile.Write(ref pending, shown = jpg); send.Set(); } // the deck keeps its picture, so the same one is not sent twice
                     double took = Now - start; drawMs += took * 1000; cost = Math.Min(.018, Math.Max(took, cost * .97));
                     if (++frames % 5000 == 0) { Log.Write($"5000 frames, {drawMs / 5000:0.0} ms to draw each"); drawMs = 0; }
@@ -306,16 +307,20 @@ sealed class Engine : IDisposable
     /// What a browser on the PC is playing and the deck could take over: its title, or null.
     public readonly PcVideo Pc = new(); public string? Offer => video.Shared ? null : Chrome.Now?.Title is { Length: > 0 } t ? t : Pc.Now;
     void Share(string url, double at, double? volume, IPcPlayer pc) { Go(1); if (Played is { } p) p(url, at, volume); else video.Share(url, at, volume, pc); }
+    /// The picture of the tab itself, where its page can send it.
+    bool ShowTab(string? url) { if (Played is not null || Chrome.Tab(url) is not { } t) return false; Go(1); video.ShowTab(t); return true; }
+    /// The tab could not send its picture after all: a second player that keeps in step.
+    public void Instead(TabVideo t) { if (t.State is { } s) Share(s.Url, s.Position, Loudness(Chrome.Now?.Volume, "chrome"), t); }
     /// What the Chrome button knows about, together with that browser's player.
     async Task Share(ChromeVideo v)
     {
         IPcPlayer? pc = null; try { pc = await Pc.Player(v.Title); } catch (Exception e) { Log.Write("share: " + e.Message); }
-        Post(() => { double? volume = Loudness(v.Volume, "chrome"); if (pc is not null) Share(v.Url, v.Position, volume, pc); else { _ = Media.PauseChrome(); PlayOnDeck(v.Url, v.Position, volume); } });
+        Post(() => { if (ShowTab(v.Url)) { pc?.Dispose(); return; } double? volume = Loudness(v.Volume, "chrome"); if (pc is not null) Share(v.Url, v.Position, volume, pc); else { _ = Media.PauseChrome(); PlayOnDeck(v.Url, v.Position, volume); } });
     }
     /// Every "Watch here" button, the hotkey and the held Video button: show here what the PC is playing. Without anything, open the copied link.
     public void TakeOver() => Post(() =>
     {
-        if (video.Shared) { Go(1); return; } if (Chrome.Now is { } n) { _ = Share(n); return; }
+        if (video.Shared) { Go(1); return; } if (ShowTab(Chrome.Now?.Url)) return; if (Chrome.Now is { } n) { _ = Share(n); return; }
         if (Pc.Now is not { } title) { Go(1); video.OpenCopied(); return; }
         var windows = WindowList.Get(); Toast("Looking for the video…", 5); _ = Task.Run(async () =>
         {
