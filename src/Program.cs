@@ -78,6 +78,25 @@ static class Program
         check($"150 small changes, at most {most} squares each, give the same file as starting over", same && most < 60); var kept = writer.Write(at, pix.RowBytes, 90); check("nothing changed, nothing written", writer.Changed == 0 && ReferenceEquals(kept, writer.Write(at, pix.RowBytes, 90)));
     }
 
+    /// The graphics card and the processor must make the same picture out of ordinary and HDR frames.
+    static unsafe void TonesCheck(Action<string, bool> check)
+    {
+        Vortice.Direct3D11.D3D11.D3D11CreateDevice(null, Vortice.Direct3D.DriverType.Hardware, Vortice.Direct3D11.DeviceCreationFlags.None, null!, out Vortice.Direct3D11.ID3D11Device? d, out Vortice.Direct3D11.ID3D11DeviceContext? c).CheckError(); using var _1 = d!; using var _2 = c!;
+        using var card = ToneShader.Try(d!, c!); if (card is null) { Log.Write("tones: this card cannot, the processor does it"); return; }
+        const int W = 803, H = 453; var r = new Random(3); var half = new ushort[W * H * 4]; byte[] a = new byte[W * H * 4], b = new byte[W * H * 4]; string all = ""; bool same = true;
+        foreach (var (name, white, top) in new[] { ("ordinary", 1f, 1f), ("ordinary on an HDR screen", 2.5f, 2.5f), ("HDR", 1f, 6f), ("HDR on an HDR screen", 2.5f, 12f) })
+        {
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) for (int k = 0; k < 4; k++) half[(y * W + x) * 4 + k] = BitConverter.HalfToUInt16Bits((Half)(k == 3 ? 1 : (float)Math.Pow(r.NextDouble(), 3) * top - (r.Next(50) == 0 ? .1f : 0)));
+            fixed (ushort* p = half) fixed (byte* pa = a, pb = b)
+            {
+                using var t = d!.CreateTexture2D(new Vortice.Direct3D11.Texture2DDescription(Vortice.DXGI.Format.R16G16B16A16_Float, W, H, 1, 1, Vortice.Direct3D11.BindFlags.ShaderResource), new Vortice.Direct3D11.SubresourceData((nint)p, W * 8)); using var v = d.CreateShaderResourceView(t);
+                ToneCurve one = new(), two = new(); one.SetWhite(white); two.SetWhite(white); new ToneTable().Map(one, (nint)p, W * 8, pa, W * 4, W, H); card.Map(two, v, 0, W, H, pb, W * 4);
+                int most = 0; for (int i = 0; i < a.Length; i++) most = Math.Max(most, Math.Abs(a[i] - b[i])); same &= most <= 1 && Math.Abs(one.Most - two.Most) < .001f && one.Most > 1 == top > white; all += $" {name}: off by {most} of 255, room to {two.Most:0.00},";
+            }
+        }
+        check("the graphics card makes the same colours as the processor:" + all.TrimEnd(','), same);
+    }
+
     /// Developer aid: how well a real browser obeys, with a test page only. Its window's title tells where its video really is.
     static async Task PlayerTest(string title)
     {
@@ -273,7 +292,7 @@ static class Program
                 }
                 int broken = 0, off = 0; Parallel.For(0, 8, new ParallelOptions { MaxDegreeOfParallelism = 8 }, n => { try { using var s = SkiaSharp.SKSurface.Create(new SkiaSharp.SKImageInfo(40, 40)); var ink = new SkiaSharp.SKColor((byte)(n * 30), 90, 200); for (int i = 0; i < 1500; i++) { s.Canvas.Label("Ag", 0, 20, 8 + i % 300 * .1f, ink); s.Canvas.Clear(); s.Canvas.Box(new(0, 0, 40, 40), ink, 0); using var p = s.PeekPixels(); if (p.GetPixelColor(20, 20) != ink) Interlocked.Increment(ref off); } } catch { Interlocked.Increment(ref broken); } }); Log.Write($"APPTEST {(broken + off == 0 ? "PASS" : "FAIL")} eight threads draw at once: {broken} broken, {off} wrong colours");
                 void Check(string what, bool ok) => Log.Write($"APPTEST {(ok ? "PASS" : "FAIL")} {what}"); int no = 0; async Task Shot(string n) { await Task.Delay(250); Save($"{++no:00}-{n}"); } var g = Config.Current; (int X, int Y) At(int i) => (86 + i % 5 * 156, 126 + i / 5 * 138);
-                JpegCheck(Check);
+                JpegCheck(Check); TonesCheck(Check);
                 Check("addresses", PcVideo.YouTube("youtube.com/watch?v=abc&t=5") == "https://youtube.com/watch?v=abc&t=5" && PcVideo.YouTube("https://www.youtube.com/shorts/abc") is not null && PcVideo.YouTube("youtu.be/abc") is not null && PcVideo.YouTube("https://www.youtube.com/live/abc") is not null
                     && new[] { "youtube.com", "youtube.com/feed/subscriptions", "youtube.com.evil.test/watch?v=abc", "how to watch?v=1", "netflix.com/watch/1", "javascript:alert(1)", "file:///c:/watch?v=1", "" }.All(x => PcVideo.YouTube(x) is null));
                 {   // taking a video over: from every place, and what happens with each kind of video. Nothing is really opened.

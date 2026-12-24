@@ -18,7 +18,7 @@ public sealed class WindowCapture : IDisposable
     [DllImport("d3d11.dll")] static extern int CreateDirect3D11DeviceFromDXGIDevice(nint dxgi, out nint device);
 
     readonly ID3D11Device device; readonly ID3D11DeviceContext context; readonly IDirect3DDevice winrt;
-    readonly Direct3D11CaptureFramePool pool; readonly GraphicsCaptureSession session; readonly GraphicsCaptureItem item;
+    Direct3D11CaptureFramePool pool; GraphicsCaptureSession session; readonly GraphicsCaptureItem item;
     readonly object gate = new();
     Windows.Graphics.SizeInt32 size; ID3D11Texture2D? mip, staging; ID3D11ShaderResourceView? view; int level, outW, outH;
     SKBitmap? latest; bool disposed;
@@ -29,14 +29,14 @@ public sealed class WindowCapture : IDisposable
     /// Loads what the first capture needs, so opening the first camera or video does not hold up the page.
     public static void Warm()
     {
-        try { D3D11.D3D11CreateDevice(null, DriverType.Hardware, DeviceCreationFlags.BgraSupport, null!, out ID3D11Device? d, out ID3D11DeviceContext? c); c?.Dispose(); d?.Dispose(); _ = GraphicsCaptureSession.IsSupported(); foreach (var m in typeof(WindowCapture).GetMethods(System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)) System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(m.MethodHandle); }
+        try { D3D11.D3D11CreateDevice(null, DriverType.Hardware, DeviceCreationFlags.BgraSupport, null!, out ID3D11Device? d, out ID3D11DeviceContext? c); if (d is not null && c is not null) ToneShader.Try(d, c)?.Dispose(); c?.Dispose(); d?.Dispose(); _ = GraphicsCaptureSession.IsSupported(); foreach (var m in typeof(WindowCapture).GetMethods(System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)) System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(m.MethodHandle); }
         catch (Exception e) { Log.Write("capture: " + e.Message); }
     }
 
     public WindowCapture(nint hwnd, Action onFrame)
     {
         Window = hwnd; this.onFrame = onFrame;
-        D3D11.D3D11CreateDevice(null, DriverType.Hardware, DeviceCreationFlags.BgraSupport, null!, out device!, out context!).CheckError();
+        D3D11.D3D11CreateDevice(null, DriverType.Hardware, DeviceCreationFlags.BgraSupport, null!, out device!, out context!).CheckError(); shader = ToneShader.Try(device, context);
         using (var dxgi = device.QueryInterface<IDXGIDevice>())
         {
             Marshal.ThrowExceptionForHR(CreateDirect3D11DeviceFromDXGIDevice(dxgi.NativePointer, out var abi));
@@ -44,26 +44,44 @@ public sealed class WindowCapture : IDisposable
         }
         item = GraphicsCaptureItem.TryCreateFromWindowId(new Windows.UI.WindowId((ulong)hwnd)) ?? throw new InvalidOperationException("this window cannot be captured");
         item.Closed += (_, _) => { Closed = true; onFrame(); };
-        size = item.Size;
-        pool = Direct3D11CaptureFramePool.CreateFreeThreaded(winrt, DirectXPixelFormat.R16G16B16A16Float, 2, size);
+        size = item.Size; lock (gate) (pool, session) = Begin(); Microsoft.Win32.SystemEvents.DisplaySettingsChanged += ScreenChanged;
+    }
+    (Direct3D11CaptureFramePool, GraphicsCaptureSession) Begin()
+    {
+        var pool = Direct3D11CaptureFramePool.CreateFreeThreaded(winrt, DirectXPixelFormat.R16G16B16A16Float, 2, size);
         pool.FrameArrived += OnFrame;
-        session = pool.CreateCaptureSession(item);
+        var session = pool.CreateCaptureSession(item);
         session.IsCursorCaptureEnabled = false;
         try { session.IsBorderRequired = false; } catch { }
         // The deck shows about 30 fps, so do not make the GPU copy 240.
         if (Windows.Foundation.Metadata.ApiInformation.IsPropertyPresent("Windows.Graphics.Capture.GraphicsCaptureSession", "MinUpdateInterval"))
             session.MinUpdateInterval = TimeSpan.FromMilliseconds(28);
-        session.StartCapture();
+        session.StartCapture(); return (pool, session);
     }
+
+    /// HDR was switched on or off, or a screen came or went. For a moment the frames do not fit what Windows says about the screen, and a window that stands
+    /// still sends no other: so the last good picture stays until that is over, and the capture starts again.
+    async void ScreenChanged(object? _, EventArgs e)
+    {
+        int mine; lock (gate) { if (disposed) return; held = true; mine = ++changes; } await Task.Delay(400).ConfigureAwait(false);
+        Direct3D11CaptureFramePool was; GraphicsCaptureSession had;
+        lock (gate)
+        {
+            if (disposed || mine != changes) return; (was, had) = (pool, session); curve.Reset(); whiteAt = -10000; held = false;
+            try { (pool, session) = Begin(); } catch (Exception x) { Log.Write("capture again: " + x.Message); return; }
+        }
+        was.FrameArrived -= OnFrame; had.Dispose(); was.Dispose();
+    }
+    bool held; int changes;
 
     void OnFrame(Direct3D11CaptureFramePool p, object _)
     {
         lock (gate)
         {
-            if (disposed) return;
+            if (disposed || p != pool) return;
             try
             {
-                using var frame = p.TryGetNextFrame(); if (frame is null) return;
+                using var frame = p.TryGetNextFrame(); if (frame is null || held) return;
                 var c = frame.ContentSize;
                 if (c.Width != size.Width || c.Height != size.Height)
                 {
@@ -75,51 +93,22 @@ public sealed class WindowCapture : IDisposable
                 if (mip is null) CreateTextures();
                 context.CopySubresourceRegion(mip!, 0, 0, 0, 0, source, 0, new Vortice.Mathematics.Box(0, 0, 0, size.Width, size.Height, 1));
                 if (level > 0) context.GenerateMips(view!);
-                context.CopySubresourceRegion(staging!, 0, 0, 0, 0, mip!, (uint)level);
-                var map = context.Map(staging!, 0, MapMode.Read);
-                try
-                {
-                    if (latest is null || latest.Width != outW || latest.Height != outH) { latest?.Dispose(); latest = new SKBitmap(outW, outH, SKColorType.Bgra8888, SKAlphaType.Opaque); }
-                    ToneMap(map.DataPointer, (int)map.RowPitch, latest);
-                    latest.NotifyPixelsChanged();
-                }
-                finally { context.Unmap(staging!, 0); }
+                if (latest is null || latest.Width != outW || latest.Height != outH) { latest?.Dispose(); latest = new SKBitmap(outW, outH, SKColorType.Bgra8888, SKAlphaType.Opaque); }
+                ToneMap(latest); latest.NotifyPixelsChanged();
                 FrameId++; onFrame();
             }
             catch (Exception e) { Log.Write("capture: " + e.Message); Closed = true; }
         }
     }
 
-    /// Frames arrive as linear scRGB so HDR video is not clipped. A per-channel table turns every possible half
-    /// float into an sRGB byte: exact for ordinary content, with a soft shoulder when the frame has HDR highlights.
-    unsafe void ToneMap(nint data, int pitch, SKBitmap target)
+    readonly ToneCurve curve = new(); readonly ToneShader? shader; ToneTable? table; long whiteAt = -10000;
+    unsafe void ToneMap(SKBitmap to)
     {
-        if (Environment.TickCount64 - whiteAt > 3000) { whiteAt = Environment.TickCount64; float w = SdrWhite.For(Window); if (w != white) { white = w; lutPeak = 0; } }
-        ushort top = 0; int w0 = outW, h0 = outH;
-        for (int y = 0; y < h0; y += 4) { var p = (ushort*)(data + y * pitch); for (int x = 0; x < w0; x += 4) for (int k = 0; k < 3; k++) { ushort v = p[x * 4 + k]; if (v < 0x7C00 && v > top) top = v; } }
-        float now = Math.Max(1, (float)BitConverter.UInt16BitsToHalf(top) / white); if (now < 1.05f) now = 1;
-        peak = peak == 0 ? now : peak + (now - peak) * .15f; if (peak < 1.03f) peak = 1; // smoothed, so scenes do not flicker
-        if (lutPeak == 0 || Math.Abs(peak - lutPeak) > lutPeak * .04f || (peak == 1 && lutPeak != 1)) BuildLut(peak);
-        byte* dst = (byte*)target.GetPixels(); int stride = target.RowBytes;
-        fixed (byte* t = lut)
-            for (int y = 0; y < h0; y++)
-            {
-                var p = (ushort*)(data + y * pitch); byte* d = dst + y * stride;
-                for (int x = 0; x < w0; x++, p += 4, d += 4) { d[0] = t[p[2]]; d[1] = t[p[1]]; d[2] = t[p[0]]; d[3] = 255; }
-            }
-    }
-    readonly byte[] lut = new byte[65536]; float peak, lutPeak, white = 1; long whiteAt = -10000;
-    void BuildLut(float max)
-    {
-        lutPeak = max; const float knee = .6f; float range = 1 - knee, norm = 1 - MathF.Exp(-(max - knee) / range);
-        for (int i = 0; i < 0x7C00; i++)
-        {
-            float v = (float)BitConverter.UInt16BitsToHalf((ushort)i) / white;
-            if (max > 1 && v > knee) v = knee + range * (1 - MathF.Exp(-(v - knee) / range)) / norm;
-            v = Math.Min(v, 1); v = v <= .0031308f ? v * 12.92f : 1.055f * MathF.Pow(v, 1 / 2.4f) - .055f;
-            lut[i] = (byte)(v * 255 + .5f);
-        }
-        Array.Fill(lut, (byte)255, 0x7C00, 0x400); Array.Clear(lut, 0x8000, 0x8000); // inf/NaN, negatives
+        if (Environment.TickCount64 - whiteAt > 3000) { whiteAt = Environment.TickCount64; curve.SetWhite(SdrWhite.For(Window)); }
+        if (shader is not null) { shader.Map(curve, view!, level, outW, outH, (byte*)to.GetPixels(), to.RowBytes); return; }
+        staging ??= device.CreateTexture2D(new Texture2DDescription(Format.R16G16B16A16_Float, (uint)outW, (uint)outH, 1, 1, BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Read));
+        context.CopySubresourceRegion(staging, 0, 0, 0, 0, mip!, (uint)level); var map = context.Map(staging, 0, MapMode.Read);
+        try { (table ??= new()).Map(curve, map.DataPointer, (int)map.RowPitch, (byte*)to.GetPixels(), to.RowBytes, outW, outH); } finally { context.Unmap(staging, 0); }
     }
 
     void CreateTextures()
@@ -128,7 +117,6 @@ public sealed class WindowCapture : IDisposable
         while (outW / 2 >= 800 || outH / 2 >= 480) { outW = Math.Max(1, outW / 2); outH = Math.Max(1, outH / 2); level++; }
         mip = device.CreateTexture2D(new Texture2DDescription(Format.R16G16B16A16_Float, (uint)size.Width, (uint)size.Height, 1, (uint)level + 1, BindFlags.ShaderResource | BindFlags.RenderTarget, miscFlags: ResourceOptionFlags.GenerateMips));
         view = device.CreateShaderResourceView(mip);
-        staging = device.CreateTexture2D(new Texture2DDescription(Format.R16G16B16A16_Float, (uint)outW, (uint)outH, 1, 1, BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Read));
     }
     void FreeTextures() { view?.Dispose(); mip?.Dispose(); staging?.Dispose(); view = null; mip = staging = null; }
 
@@ -146,9 +134,9 @@ public sealed class WindowCapture : IDisposable
 
     public void Dispose()
     {
-        lock (gate) { if (disposed) return; disposed = true; }
+        lock (gate) { if (disposed) return; disposed = true; } Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= ScreenChanged;
         pool.FrameArrived -= OnFrame; session.Dispose(); pool.Dispose();
-        lock (gate) { FreeTextures(); latest?.Dispose(); latest = null; context.Dispose(); device.Dispose(); }
+        lock (gate) { FreeTextures(); latest?.Dispose(); latest = null; shader?.Dispose(); context.Dispose(); device.Dispose(); }
     }
 }
 
