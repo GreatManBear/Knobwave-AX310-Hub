@@ -39,15 +39,15 @@ sealed class ClockPage(Engine e) : Page(e)
         }
         if (E.TimerEnds > 0) { c.Box(new SKRect(24, 404, 416, 460), Draw.Accent); c.Label($"{TimeSpan.FromSeconds(Math.Ceiling(E.TimerLeft)):h\\:mm\\:ss}   tap to cancel", 220, 440, 22, Draw.OnAccent, true, SKTextAlign.Center); }
         else for (int i = 0; i < 4; i++) { var r = Timer(i); c.Box(r, Draw.Raised); c.Label($"{minutes[i]} min", r.MidX, r.MidY + 7, 18, Draw.Text, true, SKTextAlign.Center); }
-        c.Box(new SKRect(440, 404, 600, 460), Draw.Raised); c.Label("Lights", 520, 439, 18, Draw.Text, true, SKTextAlign.Center); c.Box(new SKRect(616, 404, 776, 460), Draw.Raised); c.Label("Close", 696, 439, 18, Draw.Text, true, SKTextAlign.Center);
+        string[] b = ["Lights", "Display", "Close"]; for (int i = 0; i < 3; i++) { var r = SKRect.Create(440 + i * 115, 404, 106, 56); c.Box(r, Draw.Raised); c.Label(b[i], r.MidX, 439, 18, Draw.Text, true, SKTextAlign.Center); }
     }
     public override void Touch(TouchEvent t)
     {
         if (t.Phase != TouchPhase.Down) return; E.Redraw();
-        if (Idle || Locked) { if (Saving && saver.Takes(t.X, t.Y)) E.TakeOver(); else if (Saving && Asked && Saver.Timers.Contains(t.X, t.Y)) Idle = Asked = false; else if (Saving && Asked && Saver.Lights.Contains(t.X, t.Y)) E.OpenLights(); else if (!Locked) E.Back(); return; }
+        if (Idle || Locked) { if (Saving && saver.Takes(t.X, t.Y)) E.TakeOver(); else if (Saving && Asked && Saver.Timers.Contains(t.X, t.Y)) Idle = Asked = false; else if (Saving && Asked && Saver.Lights.Contains(t.X, t.Y)) E.OpenLights(); else if (Saving && Asked && Saver.Display.Contains(t.X, t.Y)) E.OpenDisplay(); else if (!Locked) E.Back(); return; }
         if (track is not null && E.Offer is not null && Offered.Contains(t.X, t.Y)) E.TakeOver();
         else if (track is not null && t.Y is > 260 and < 372 && t.X > 575) { if (t.X < 640) Media.Previous(); else if (t.X < 712) Media.PlayPause(); else Media.Next(); mediaAt = Engine.Now - 2.4; }
-        else if (t.Y > 396) { if (t.X > 610) E.Back(); else if (t.X > 430) E.OpenLights(); else if (E.TimerEnds > 0) E.StartTimer(0); else E.StartTimer(minutes[Math.Clamp((t.X - 24) / 100, 0, 3)] * 60); }
+        else if (t.Y > 396) { if (t.X > 668) E.Back(); else if (t.X > 550) E.OpenDisplay(); else if (t.X > 430) E.OpenLights(); else if (E.TimerEnds > 0) E.StartTimer(0); else E.StartTimer(minutes[Math.Clamp((t.X - 24) / 100, 0, 3)] * 60); }
     }
 }
 static class Themes

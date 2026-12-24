@@ -33,7 +33,7 @@ sealed class Engine : IDisposable
     Page[] pages; readonly VideoPage video; readonly MixerPage mixer; readonly Thread thread, sender; volatile bool stop, dirty = true; byte[]? pending;
     public readonly PaceStats Pace = new();
     readonly WindowsLighting windows = new();
-    readonly LightShow show = new(); double shownAt; readonly LightsPage lightsPage; readonly TuningPage tuning;
+    readonly LightShow show = new(); double shownAt; readonly LightsPage lightsPage; readonly CleanPage clean; double cleanUntil = -1; bool lifted = true; readonly TuningPage tuning;
     Page page; bool headerTouch; double toastAt = -10, toastFor = 1.5; string? toastKey; string toastText = "";
     int frames; double drawMs;
     readonly float[] tabEnds; double pressedAt = -1; bool pressing; int pressX, pressY; readonly ClockPage clock; Page? before; SKRect offerAt; double lastUse = Now, heldSince = -1; int heldButton = -1; bool? micMuted;
@@ -42,7 +42,7 @@ sealed class Engine : IDisposable
     public Engine(IDeck deck, AudioService audio, HubData data, WebPlayer web, ChromeLink chrome, HomeAssistant home, WebPlayer sites, GoogleHome google)
     {
         Deck = deck; Audio = audio; Data = data; Web = web; Chrome = chrome; Home = home; Sites = sites; Google = google; clock = new ClockPage(this);
-        pages = [mixer = new MixerPage(this), video = new VideoPage(this), new HubPage(this), new HomePage(this), new SecurityPage(this), new PcPage(this), new AppsPage(this)]; lightsPage = new(this); tuning = new(this);
+        pages = [mixer = new MixerPage(this), video = new VideoPage(this), new HubPage(this), new HomePage(this), new SecurityPage(this), new PcPage(this), new AppsPage(this)]; lightsPage = new(this); clean = new(this); tuning = new(this);
         pages = [.. pages.Where((p, i) => i < 3 || !Config.Current.HiddenTabs.Contains(p.Name, StringComparer.OrdinalIgnoreCase))];
         float x = 4; tabEnds = [.. pages.Select(p => x += Math.Max(pages.Length > 7 ? 56 : 60, Draw.Measure(p.Name, 19, true) + (pages.Length > 7 ? 23 : 31)))]; TabMids = [.. tabEnds.Select((end, i) => (int)((i == 0 ? 4 : tabEnds[i - 1]) + end) / 2)];
         google.Said += s => Toast(s, 3); _ = Task.Run(WindowCapture.Warm);
@@ -170,7 +170,9 @@ sealed class Engine : IDisposable
 
     void Handle(DeckEvent e)
     {
-        if (e is DeckSoundRead) { dirty = true; return; } if (e is not DeckConnected) lastUse = Now;
+        if (e is DeckSoundRead) { dirty = true; return; } if (cleanUntil > 0 && e is not DeckConnected) return;
+        if (!lifted && e is TouchEvent f) { if (f.Phase != TouchPhase.Down) return; lifted = true; } // the cloth is still on it
+        if (e is not DeckConnected) lastUse = Now;
         if (page == clock && clock.Locked && e is not (DeckConnected or KnobTurned or KnobPushed)) return;
         if (page == clock && clock.Idle && !clock.Locked && e is ButtonPressed) { Back(); return; } // a knob only shows its volume over it
         if (e is KnobTurned or KnobPushed) show.Turned(e is KnobTurned a ? a.Knob : ((KnobPushed)e).Knob, Now);
@@ -211,12 +213,16 @@ sealed class Engine : IDisposable
         dirty = true; if (page == pages[i]) return;
         page.Leave(); page = pages[i]; page.Enter(); Lights();
     }
-    public void OpenClock() => Open(clock); public void OpenLights() => Open(lightsPage); public void OpenTuning() => Open(tuning);
+    public void OpenClock() => Open(clock); public void OpenLights() { lightsPage.Show(false); Open(lightsPage); } public void OpenDisplay() { lightsPage.Show(true); Open(lightsPage); }
+    /// Back to the brightness that is due, after a slider showed another one.
+    public void Brightness() => rest.Forget(); public void OpenTuning() => Open(tuning);
+    public void Clean() { cleanUntil = Now + CleanPage.Seconds; fromDisplay = page == lightsPage; Open(clean); } bool fromDisplay; public double CleanLeft => Math.Max(0, cleanUntil - Now);
+    void Cleaned() { cleanUntil = -1; lifted = false; lastUse = Now; if (page == clean) Back(); show.Reset(); Lights(); } // the deck paints a ring by itself when its knob is turned
     void Open(Page p)
     {
         if (page == p) return; if (pages.Contains(page)) before = page; page.Leave(); page = p; if (p == clock) clock.Idle = clock.Asked = false; p.Enter(); Lights(); dirty = true;
     }
-    public void Back() { if (page == tuning) Open(lightsPage); else if (!pages.Contains(page)) Go(Math.Max(0, Array.IndexOf(pages, before))); }
+    public void Back() { if (page == tuning || page == clean && fromDisplay) Open(lightsPage); else if (!pages.Contains(page)) Go(Math.Max(0, Array.IndexOf(pages, before))); }
     void OnSession(object _, Microsoft.Win32.SessionSwitchEventArgs e) => Post(() =>
     {
         if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionLock) { Open(clock); clock.Locked = true; dirty = true; }
@@ -252,11 +258,11 @@ sealed class Engine : IDisposable
     public void Forget(double seconds) => Post(() => lastUse = Now - seconds);
     void Dim()
     {
-        var was = rest.Now; var now = rest.Decide(Now, lastUse, page.FullScreen && pages.Contains(page) && Now - movingAt < 20);
-        if (Now - rest.Watched < 1.5) Pc.Seen();
+        var was = rest.Now; bool away = rest.Away; var now = rest.Decide(Now, lastUse, page.FullScreen && pages.Contains(page) && Now - movingAt < 20);
+        if (Now - rest.Watched < 1.5) Pc.Seen(); if (away != rest.Away && now == was) Lights();
         if (now != was)
         {
-            Log.Write(now == Shade.Bright ? "somebody is back" : $"nobody there: {was} -> {now}"); Audio.Calm = now != Shade.Bright; dirty = true;
+            Log.Write(now == Shade.Bright ? "deck: bright again" : $"deck: {was} -> {now}{(rest.Away || now == Shade.Dark ? ", nobody there" : "")}"); Audio.Calm = now != Shade.Bright; dirty = true;
             if (now == Shade.Dark && page != clock) { Open(clock); clock.Idle = sleptOnClock = true; } // lets go of video, cameras and meters
             else if (now == Shade.Dim && page != clock && !page.FullScreen && Config.Current.IdleClockMinutes > 0) { Open(clock); clock.Idle = sleptOnClock = true; } // the screen saver
             else if (now == Shade.Bright && sleptOnClock) { sleptOnClock = false; if (Config.Current.IdleClockMinutes == 0 && page == clock && clock.Idle && !clock.Locked) Back(); } // otherwise it stays until the deck itself is used
@@ -269,7 +275,7 @@ sealed class Engine : IDisposable
     /// Things that happen without anyone touching the page.
     void Background()
     {
-        Announce(); Dim();
+        if (cleanUntil > 0) { lastUse = Now; if (Now >= cleanUntil) Cleaned(); } Announce(); Dim();
         if (TimerEnds > 0 && Now >= TimerEnds) { TimerEnds = -1; flashUntil = Now + 8; Toast("Time is up"); System.Media.SystemSounds.Exclamation.Play(); lastUse = Now; Lights(); }
         if (flashUntil > 0 && Now > flashUntil) { flashUntil = -1; Lights(); }
         if (show.Animated && (Now - shownAt >= show.Every - .001 || Now - turned.Max() < DialTime && Dials() is { } d && dials is not null && !d.SequenceEqual(dials))) Lights();

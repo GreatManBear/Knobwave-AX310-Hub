@@ -40,10 +40,10 @@ sealed class Saver(Engine e)
     public bool Takes(int x, int y) => e.Offer is not null && e.TimerEnds <= 0 && Offered.Contains(x, y);
     public static void TakeOver(SKCanvas c, SKRect r) { c.Box(r, Ui.Draw.Accent, r.Height / 2); c.Glyph(Icons.Play, r.Left + 28, r.MidY, 20, Ui.Draw.OnAccent); c.Label("Watch here", r.Left + 46, r.MidY + 6, 18, Ui.Draw.OnAccent, true); }
     /// For someone who tapped the clock, instead of the bottom line.
-    public static readonly SKRect Timers = new(24, 408, 224, 464), Lights = new(236, 408, 436, 464);
+    public static readonly SKRect Timers = new(24, 408, 204, 464), Lights = new(216, 408, 396, 464), Display = new(408, 408, 604, 464);
     void Buttons(SKCanvas c)
     {
-        foreach (var (r, text) in new[] { (Timers, "Timers"), (Lights, "Lights") }) { c.Box(r, Ui.Draw.Raised, r.Height / 2); c.Label(text, r.MidX, r.MidY + 7, 19, Ui.Draw.Text, true, SKTextAlign.Center); } if (e.Offer is not null) TakeOver(c, Offered);
+        foreach (var (r, text) in new[] { (Timers, "Timers"), (Lights, "Lights"), (Display, "Display") }) { c.Box(r, Ui.Draw.Raised, r.Height / 2); c.Label(text, r.MidX, r.MidY + 7, 19, Ui.Draw.Text, true, SKTextAlign.Center); } if (e.Offer is not null) TakeOver(c, Offered);
     }
     void Line(SKCanvas c, Track? track)
     {
