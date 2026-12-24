@@ -12,13 +12,15 @@ app makes it usable without the original one.
 ## What it does
 
 - **Mixer:** volume and mute per app, plus microphone and master. Apps can be pinned to a knob; games go to knob 5.
-- **Video:** YouTube, any website or a PC window on the deck, with touch. Videos playing on the PC can be moved over.
+- **Video:** YouTube, any website or a PC window on the deck, with touch. A YouTube video playing on the PC can be shown on
+  the deck too.
 - **Hub:** weather, headlines, market prices.
 - **Home and Security:** devices, cameras and locks from Google Home or Home Assistant.
 - **PC:** load, temperatures, power plans.
 - **Apps:** tiles for programs, shortcuts, sounds and timers.
 - **Lights:** effects for the knob rings, buttons and strip.
-- **Idle:** a clock screen after a minute, dimmed after 5 minutes, off when the PC's screens are off.
+- **Display:** brightness, when and how far to dim, and a 20 second touch lock for cleaning. A clock screen after a minute,
+  off when the PC's screens are off.
 
 ## Install
 
@@ -28,6 +30,9 @@ or unzip **Knobwave-win-x64.zip** and start `Knobwave.exe`. Close Creator Centra
 The files are not signed, so Windows may warn: **More info > Run anyway**. GitHub builds them from this code.
 
 Accounts, buttons and settings are in the tray icon's menu.
+
+For YouTube in Chrome or Edge, add the browser extension: tray menu > **Install the Chrome button**. It lets the deck show
+the video that is already playing. Reload it in `chrome://extensions` after an update.
 
 ## Buttons
 
@@ -47,8 +52,10 @@ The deck is a USB HID device (`07CA:1310`), so Windows needs no extra driver.
   something changed, and only the changed parts are compressed again.
 - **Input:** the deck reports touch, knobs and buttons.
 - **Lights:** 96 of them, set through registers. The wave and snake are loaded once and then run on the deck itself.
-- **Audio:** the deck is a normal sound card. App volumes are set through Windows, not on the deck.
-- **Video and websites:** pages run in a hidden WebView2 browser, and its picture goes to the deck.
+- **Audio:** the deck is a normal sound card. App volumes are set through Windows, not on the deck. A knob has 21 positions,
+  with smaller steps where it is quiet.
+- **Video and websites:** pages run in a hidden WebView2 browser, and its picture goes to the deck. With the extension, a
+  YouTube tab sends its own picture, so the video is not played twice.
 - **Google Home:** there is no public API for PCs, so the app uses [home.google.com](https://home.google.com) in that
   browser. A change by Google can break it.
 
