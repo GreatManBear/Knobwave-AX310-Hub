@@ -122,7 +122,7 @@ public sealed class UsbDeck : IDeck
     {
         void Tell(byte[] f) { lock (write) stream?.SetFeature(f); Thread.Sleep(40); }
         byte[]? Ask(byte a, byte n) { for (int i = 0; i < 6; i++) if (Read(a, n) is { } r) return r; return null; }
-        if (Ask(Protocol.RingMode, 1) is { } mode) Tell(Protocol.DrawRings(mode[0], false)); Tell(Protocol.KnobsOnSpare(true)); if (Ask(Protocol.MicRoute, 1) is { } route && route[0] > 15) Tell(Protocol.MicOnItsOwn(route[0])); Tell(Protocol.LineOutHeard);
+        if (Ask(Protocol.RingMode, 1) is { } mode) Tell(Protocol.DrawRings(mode[0])); Tell(Protocol.KnobsOnSpare(true)); if (Ask(Protocol.MicRoute, 1) is { } route && route[0] > 15) Tell(Protocol.MicOnItsOwn(route[0])); Tell(Protocol.LineOutHeard);
         raise = Ask(Protocol.Heard, 6) is { } h && h.AsSpan(3, 3).IndexOfAnyExceptInRange((byte)20, (byte)20) >= 0 ? [.. h[3..6].Select(x => (byte)Math.Min(x & 31, 20))] : null;
         if (Ask(Protocol.Spare, 6) is { } spare) decoder.Holds(spare); else Log.Write("knobs: the deck did not say where they stand");
     }

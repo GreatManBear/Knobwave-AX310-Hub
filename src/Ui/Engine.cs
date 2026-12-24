@@ -177,7 +177,7 @@ sealed class Engine : IDisposable
         if (e is not DeckConnected) lastUse = Now;
         if (page == clock && clock.Locked && e is not (DeckConnected or KnobTurned or KnobPushed)) return;
         if (page == clock && clock.Idle && !clock.Locked && e is ButtonPressed) { Back(); return; } // a knob only shows its volume over it
-        if (e is KnobTurned or KnobPushed) show.Turned(e is KnobTurned a ? a.Knob : ((KnobPushed)e).Knob, Now);
+        if (e is KnobTurned or KnobPushed) show.Turned(e is KnobTurned a ? a.Knob : ((KnobPushed)e).Knob, Now, e is KnobTurned { Step: >= 0 });
         switch (e)
         {
             case DeckConnected: show.Reset(); rest.Forget(); shown = null; Lights(); dirty = true; break;
@@ -189,9 +189,9 @@ sealed class Engine : IDisposable
                 heldButton = 2; heldSince = Now; int at = Array.IndexOf(pages, page); if (at < 2) Go(2); else if (!page.Reselect()) Go(at == pages.Length - 1 ? 2 : at + 1); dirty = true; break;
             case ButtonPressed b: heldButton = b.Button; heldSince = Now; if (page == pages[b.Button]) page.Reselect(); else Go(b.Button); dirty = true; break;
             case KnobTurned k when page.Knob(k.Knob, k.Delta): Lights(); dirty = true; break;
-            case KnobTurned k when ChannelFor(k.Knob) is { } ch: turned[k.Knob] = Now; if (k.Step >= 0) Audio.Set(ch.Key, KnobScale.Volume(k.Step), k.Delta > 0); else Audio.Change(ch.Key, k.Delta * Config.Current.VolumeStepPercent / 100f); VolumeToast(ch.Key); Lights(); break;
+            case KnobTurned k when ChannelFor(k.Knob) is { } ch: turned[k.Knob] = Now; stands[k.Knob] = k.Step; if (k.Step >= 0) Audio.Set(ch.Key, KnobScale.Volume(k.Step), k.Delta > 0); else Audio.Change(ch.Key, k.Delta * Config.Current.VolumeStepPercent / 100f); VolumeToast(ch.Key); Lights(); break;
             case KnobTurned or KnobPushed when page != mixer && Waiting(e) is { } name: Toast(name + " isn't playing"); break;
-            case KnobPushed k when ChannelFor(k.Knob) is { } ch: turned[k.Knob] = Now; Audio.ToggleMute(ch.Key); VolumeToast(ch.Key); Lights(); break;
+            case KnobPushed k when ChannelFor(k.Knob) is { } ch: turned[k.Knob] = Now; stands[k.Knob] = -1; Audio.ToggleMute(ch.Key); VolumeToast(ch.Key); Lights(); break;
             case TouchEvent t:
                 pressing = t.Phase != TouchPhase.Up; if (t.Phase == TouchPhase.Down) { pressX = t.X; pressY = t.Y; } else if (Math.Abs(t.X - pressX) + Math.Abs(t.Y - pressY) > 24) pressedAt = -1; if (t.Phase == TouchPhase.Down) pressedAt = Now; dirty = true;
                 if (t.Phase == TouchPhase.Down) headerTouch = !page.FullScreen && t.Y < 56;
@@ -326,10 +326,10 @@ sealed class Engine : IDisposable
     public SKRect OfferAt => offerAt; public nint TestWindow => Web.CaptureHandle;
     public static Func<PcVideo, IReadOnlyList<PcWindow>, Task<Found?>> Finder = (pc, windows) => pc.Find(windows);
 
-    /// When each knob was last turned: its ring shows the volume until it has been left alone for a moment. The deck paints over the ring at every
+    /// When each knob was last turned: its ring shows where it stands until it has been left alone for a moment. The deck paints over the ring at every
     /// click, so a ring left in a moving pattern would flip between the two. Clicks of one turn come up to 0.45 s apart (measured 2026-12-24).
-    readonly double[] turned = [-9, -9, -9, -9, -9, -9]; Dial?[]? dials; const double DialTime = 1;
-    Dial?[]? Dials() { if (turned.Max() < Now - DialTime) return null; var d = new Dial?[6]; for (int i = 0; i < 6; i++) if (Now - turned[i] < DialTime && ChannelFor(i) is { } ch) d[i] = new(ch.Volume, ch.Muted, i < 2 ? Themes.Current.Led : ch.Colour); return d; }
+    readonly double[] turned = [-9, -9, -9, -9, -9, -9]; readonly int[] stands = [-1, -1, -1, -1, -1, -1]; Dial?[]? dials; const double DialTime = 1;
+    Dial?[]? Dials() { if (turned.Max() < Now - DialTime) return null; var d = new Dial?[6]; for (int i = 0; i < 6; i++) if (Now - turned[i] < DialTime && ChannelFor(i) is { } ch) d[i] = new((stands[i] >= 0 ? stands[i] : KnobScale.Step(ch.Volume)) / 20f, ch.Muted, i < 2 ? Themes.Current.Led : ch.Colour); return d; }
     /// Buttons, rings and strip, as chosen on the Lights page.
     public void Lights()
     {

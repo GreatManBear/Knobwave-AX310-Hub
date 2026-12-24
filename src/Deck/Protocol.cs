@@ -35,8 +35,8 @@ static class Protocol
     public const byte MicRoute = 0x22; public static byte[] MicOnItsOwn(byte now) => Set(MicRoute, (byte)(now & 0x0F));
     /// The line-out socket plays the same as the headphones.
     public static byte[] LineOutHeard => Set(0x14, 0);
-    /// Whether the deck draws a knob's volume on its ring by itself (bits 1 and 2).
-    public static byte[] DrawRings(byte now, bool on) => Set(RingMode, (byte)(on ? now | 0x04 : now & ~0x06));
+    /// Has the deck draw a knob's level on its ring at every click (bits 1 and 2). Without, it lights the whole ring.
+    public static byte[] DrawRings(byte now) => Set(RingMode, (byte)(now & ~0x02 | 0x04));
     static byte[] Identity => Command(0x81, 0x01, 0, 0);
     static byte[] Serial => Command(0x81, 0xA0, 0, 1);
     static byte[] Commit { get { var b = new byte[65]; b[1] = 0xFE; b[3] = 5; b[4] = 0xB2; b[5] = 0xB7; return b; } }
@@ -56,7 +56,7 @@ static class Protocol
 
     public static byte[] Light(byte light, byte r, byte g, byte b) => Set(0xC0, 0, light, 1, r, g, b, 0, 0x1D, 0x1F, 0x80);
     /// One ring, 0 to 5, with the first `lit` of its lights on. The deck remembers the colour: at every click of that knob
-    /// it paints the ring in it by itself, nearly always with all ten lights.
+    /// it draws the knob's level in it by itself (see DrawRings).
     public static byte[] Ring(int ring, int lit, byte r, byte g, byte b) => Set(0xC0, 1, (byte)ring, (byte)lit, r, g, b, 0, 0, 0x1F, 0x80);
     public static byte[] AllRings(byte r, byte g, byte b) => Set(0xC0, 1, 0xC0, 10, r, g, b, 0xF8, 0, 0x1F, 0x80);
     /// Where the strip, the rings and the buttons begin when lights are set in one go.
