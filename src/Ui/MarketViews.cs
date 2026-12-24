@@ -99,6 +99,6 @@ sealed class NewsView(Engine e)
     {
         // Links come from a feed, so only ever hand web addresses to the shell.
         if (!Uri.TryCreate(link, UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https")) return;
-        try { Process.Start(new ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true }); e.Toast("Opened on your PC"); } catch (Exception ex) { Log.Write("open link: " + ex.Message); }
+        e.Toast(Launcher.Open(u.AbsoluteUri) ?? "Opened on your PC");
     }
 }

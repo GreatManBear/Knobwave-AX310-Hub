@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using Knobwave.Deck; using Knobwave.Video;
 using SkiaSharp;
 namespace Knobwave.Ui;
@@ -198,7 +198,7 @@ sealed class VideoPage(Engine e) : Page(e)
     static bool Launch(string url, double at)
     {
         if (!Uri.TryCreate(WebPlayer.Normalise(url, at), UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https")) return false;
-        Process.Start(new ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true }); return true;
+        return Knobwave.Data.Launcher.Open(u.AbsoluteUri) is null;
     }
     void Show(bool on) { overlay = on; overlayAt = Engine.Now; E.Redraw(); }
     /// The Video button always steps out.
