@@ -35,7 +35,7 @@ function report(gone) {
 }
 
 // ---- The line to Knobwave. It is open while a video plays; the picture is only sent while the deck shows it.
-const id = crypto.randomUUID(); let port = null, live = 0, quality = .85, grabbing = null, told = 0;
+const id = crypto.randomUUID(); let port = null, live = 0, quality = .85, grabbing = null, told = 0, pictured = 0;
 function link() {
   if (port || !chrome.runtime?.id) return;
   port = chrome.runtime.connect({ name: 'video' }); port.onMessage.addListener(order); tell();
@@ -63,6 +63,7 @@ function order(m) {
 const canvas = Object.assign(document.createElement('canvas'), { width: 800, height: 480 }), pen = canvas.getContext('2d', { alpha: false });
 function show(picture, w, h) {
   const k = Math.min(800 / w, 480 / h); pen.fillRect(0, 0, 800, 480); pen.drawImage(picture, (800 - w * k) / 2, (480 - h * k) / 2, w * k, h * k); subtitles();
+  pictured = performance.now();
   // toDataURL and not convertToBlob: that one is held back to one a second once the tab has been hidden for ten (measured 2026-12-24).
   port?.postMessage({ picture: canvas.toDataURL('image/jpeg', quality).slice(23) });
 }
@@ -75,26 +76,32 @@ function subtitles() {
 }
 const release = () => { grabbing?.track.stop(); grabbing = null; };
 async function grab() {
-  const v = video(); if (!live || !v?.videoWidth) return; release();
+  const v = video(); if (!live || !v?.videoWidth) return; release(); pictured = performance.now();
   try {
     const still = () => show(v, v.videoWidth, v.videoHeight); still(); // also when it is paused
     const stream = v.captureStream(); for (const t of stream.getAudioTracks()) { t.stop(); stream.removeTrack(t); }
-    const track = stream.getVideoTracks()[0]; if (!track || !live) return; const mine = grabbing = { track, still };
+    const track = stream.getVideoTracks()[0]; if (!track || !live) return; const mine = grabbing = { track, still, v };
     const reader = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader(); let at = -1e9;
     while (grabbing === mine) {
       const { value: f, done } = await reader.read(); if (done) break;
-      if (f.timestamp - at < 28000 && f.timestamp >= at) { f.close(); continue; } at = f.timestamp; // the deck shows 30 a second
+      if (f.timestamp - at < 22000 && f.timestamp >= at) { f.close(); continue; } at = f.timestamp; // the deck shows 30 a second; their times waver by some ms
       try { show(f, f.displayWidth, f.displayHeight); } finally { f.close(); }
     }
-    track.stop(); if (grabbing === mine) grabbing = null; // another video began; its own start calls again
+    track.stop(); if (grabbing === mine) grabbing = null;
   } catch (e) { release(); port?.postMessage({ fail: String(e) }); }
 }
 
 for (const e of ['playing', 'pause', 'seeked', 'ended', 'volumechange', 'ratechange']) document.addEventListener(e, () => {
   addButton(); report(false); const v = video(); if (watching() && v && !v.paused) link(); tell();
-  if (live) if (!grabbing) grab(); else if (v?.paused) grabbing.still();
+  if (live) if (!grabbing || grabbing.v !== v) grab(); else if (v?.paused) grabbing.still();
 }, true);
-document.addEventListener('timeupdate', () => { if (performance.now() - told > 12000) { link(); tell(); } }, true);
+// The next video comes into the same player. The stream of the old one does not end then, it only falls silent (2026-12-24).
+document.addEventListener('emptied', e => { if (e.target === grabbing?.v) release(); }, true);
+document.addEventListener('loadeddata', () => { if (live && !grabbing) grab(); tell(); }, true);
+document.addEventListener('timeupdate', e => {
+  if (performance.now() - told > 12000) { link(); tell(); report(false); }
+  if (live && e.target === video() && !e.target.paused && performance.now() - pictured > 1500) grab(); // whatever the reason: it plays and no picture comes
+}, true);
 document.addEventListener('yt-navigate-finish', () => { addButton(); report(false); tell(); });
 window.addEventListener('pagehide', () => { report(true); port?.disconnect(); port = null; live = 0; });
 chrome.runtime.onMessage.addListener((m, _, reply) => { if (m === 'play-on-deck') { if (!watching()) { reply(null); return; } playOnDeck().then(reply); return true; } });

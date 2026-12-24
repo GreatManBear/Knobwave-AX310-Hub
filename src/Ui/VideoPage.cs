@@ -37,14 +37,14 @@ sealed class VideoPage(Engine e) : Page(e)
     TabVideo? tab; double asked, none;
     public void ShowTab(TabVideo t)
     {
-        if (mode == Mode.Tab && tab == t) return; Part(); StopCapture(); E.Web.Call("pause()"); E.Web.Sleep(); pc = tab = t; t.Changed += Moved; t.Framed += E.Wake; Shared = true; mode = Mode.Tab; seen = 0; none = 0; asked = Engine.Now; overlay = typing = false; t.Start(); E.Redraw();
+        if (mode == Mode.Tab && tab == t) return; Part(); StopCapture(); E.Web.Call("pause()"); E.Web.Sleep(); pc = tab = t; t.Changed += Moved; t.Framed += E.Wake; Shared = true; mode = Mode.Tab; seen = 0; none = 0; asked = Engine.Now; overlay = typing = false; t.Start(); Log.Write("video: the picture of the PC's tab"); E.Redraw();
     }
     public override byte[]? Picture => mode == Mode.Tab && !overlay ? tab!.Frame : null;
     bool TickTab()
     {
         var t = tab!; if (t.Gone) { CloseHere(); E.Toast("The video on your PC was closed"); return true; }
         if (t.State is { HasVideo: false }) { if (none == 0) none = Engine.Now; if (Engine.Now - none > 3) { CloseHere(); E.Toast("The video on your PC was closed"); return true; } } else none = 0; // names and pages change in steps
-        if (t.Failed is not null || seen == 0 && t.Frame is null && t.Playing && Engine.Now - asked > 4) { t.Failed ??= "no picture came"; Part(); ToPicker(); E.Instead(t); return true; }
+        if (t.Failed is not null || seen == 0 && t.Frame is null && t.Playing && Engine.Now - asked > 4) { if (t.Failed is null) Log.Write("tab picture: " + (t.Failed = "none came")); Part(); ToPicker(); E.Instead(t); return true; }
         bool changed = moved && overlay; moved = false; if (overlay) { changed = true; if (Engine.Now - overlayAt > 5 && t.Playing) overlay = false; }
         if (t.Frame is not null && t.FrameId != seen) { seen = t.FrameId; changed = true; } return changed;
     }

@@ -320,7 +320,7 @@ sealed class Engine : IDisposable
     /// Every "Watch here" button, the hotkey and the held Video button: show here what the PC is playing. Without anything, open the copied link.
     public void TakeOver() => Post(() =>
     {
-        if (video.Shared) { Go(1); return; } if (ShowTab(Chrome.Now?.Url)) return; if (Chrome.Now is { } n) { _ = Share(n); return; }
+        if (video.Shared) { Go(1); return; } if (ShowTab(Chrome.Now?.Url) || ShowTab(null)) return; if (Chrome.Now is { } n && (Pc.Now is not { } plays || plays.Contains(n.Title, StringComparison.OrdinalIgnoreCase) || n.Title.Contains(plays, StringComparison.OrdinalIgnoreCase)) /* a page whose script lost touch may still tell of the last video */) { _ = Share(n); return; }
         if (Pc.Now is not { } title) { Go(1); video.OpenCopied(); return; }
         var windows = WindowList.Get(); Toast("Looking for the video…", 5); _ = Task.Run(async () =>
         {
