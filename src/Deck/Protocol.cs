@@ -148,7 +148,7 @@ public sealed class ReportDecoder(Action<DeckEvent> emit)
     public byte[]? Due(int[] want, long now)
     {
         if (!want.AsSpan().SequenceEqual(wanted)) { wanted = [.. want]; since = now; }
-        if (level[0] < 0 || now - used < 700 || now - since < 400 || now - set < 1500) return null; bool any = false; for (int i = 0; i < 6; i++) any |= wanted[i] >= 0 && wanted[i] != level[i]; if (!any) return null;
+        if (level[0] < 0 || now - used < 1500 || now - since < 400 || now - set < 1500) return null; bool any = false; for (int i = 0; i < 6; i++) any |= wanted[i] >= 0 && wanted[i] != level[i]; if (!any) return null;
         set = now; for (int i = 0; i < 6; i++) if (wanted[i] >= 0) level[i] = wanted[i]; return [.. level.Select(x => (byte)x)];
     }
     static readonly byte[] ButtonBit = [0x08, 0x04, 0x02, 0x01];

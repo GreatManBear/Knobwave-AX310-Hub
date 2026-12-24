@@ -326,10 +326,10 @@ sealed class Engine : IDisposable
     public SKRect OfferAt => offerAt; public nint TestWindow => Web.CaptureHandle;
     public static Func<PcVideo, IReadOnlyList<PcWindow>, Task<Found?>> Finder = (pc, windows) => pc.Find(windows);
 
-    /// When each knob was last turned: its ring shows the volume until it has been left alone for a moment. Not while the rings carry a moving
-    /// pattern: taking one ring out and back in means laying the whole pattern anew, which upsets all the others. The screen shows the volume anyway.
-    readonly double[] turned = [-9, -9, -9, -9, -9, -9]; Dial?[]? dials; const double DialTime = 1.8;
-    Dial?[]? Dials() { if (turned.Max() < Now - DialTime || Config.Current.RingLights is "Snake" or "Wave") return null; var d = new Dial?[6]; for (int i = 0; i < 6; i++) if (Now - turned[i] < DialTime && ChannelFor(i) is { } ch) d[i] = new(ch.Volume, ch.Muted, i < 2 ? Themes.Current.Led : ch.Colour); return d; }
+    /// When each knob was last turned: its ring shows the volume until it has been left alone for a moment. The deck paints over the ring at every
+    /// click, so a ring left in a moving pattern would flip between the two. Clicks of one turn come up to 0.45 s apart (measured 2026-12-24).
+    readonly double[] turned = [-9, -9, -9, -9, -9, -9]; Dial?[]? dials; const double DialTime = 1;
+    Dial?[]? Dials() { if (turned.Max() < Now - DialTime) return null; var d = new Dial?[6]; for (int i = 0; i < 6; i++) if (Now - turned[i] < DialTime && ChannelFor(i) is { } ch) d[i] = new(ch.Volume, ch.Muted, i < 2 ? Themes.Current.Led : ch.Colour); return d; }
     /// Buttons, rings and strip, as chosen on the Lights page.
     public void Lights()
     {

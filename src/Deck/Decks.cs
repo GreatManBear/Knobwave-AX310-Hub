@@ -108,7 +108,7 @@ public sealed class UsbDeck : IDeck
 
     /// Where each knob should stand, 0 to 20, or -1.
     public int[] Knobs { get; set; } = [-1, -1, -1, -1, -1, -1];
-    void PlaceKnobs() { if (decoder.Due(Knobs, Environment.TickCount64) is not { } six) return; lock (write) { if (stream is null) return; stream.SetFeature(Protocol.KnobLevels(six)); } Event?.Invoke(new RingsPainted()); }
+    void PlaceKnobs() { if (decoder.Due(Knobs, Environment.TickCount64) is not { } six) return; lock (write) { if (stream is null) return; stream.SetFeature(Protocol.KnobLevels(six)); } Log.Write("knobs placed: " + string.Join(' ', six)); Event?.Invoke(new RingsPainted()); }
 
     // PC sound turned down inside the deck by a knob comes back a step at a time, so nothing is suddenly loud.
     byte[]? raise; long raised;

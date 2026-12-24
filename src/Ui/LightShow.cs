@@ -201,13 +201,17 @@ public sealed class LightShow
         if (held is null) { if (wave) { had[order[10]] = null; sure[order[10]] = false; at = -1; engine = null; } else { stripHad = null; foreach (var x in new[] { buttonsHad, ringsHad, tipsHad, fadesHad }) Array.Clear(x); } return; }
         if (!wave) return; int i = held[5]; sure[i] = at != i; at = i; had[i] = held[6] < 96 ? (held[6], new SKColor(held[7], held[8], held[9])) : null; // turning to a place shows what is really in it
     }
+    /// A ring just taken in hand still has places in the wave. That is no reason to stop the wave, which would halt all the other lights:
+    /// they are replaced in one go, too quickly for it to take a step.
+    bool parting; bool Leaving(int light) => !hold && Group(light) is < 6 and var g && dial[g]; bool Leaves() { for (int i = 0; i < Used; i++) if (had[i] is { } h && Leaving(h.Light)) return true; return false; }
     byte[]? Pick(double time)
     {
         // 1. The wave must never paint a light that has something else to show: run it only as far as its places are right.
         bool any = waving.Contains(true) || hold;
         if (any || engine is { Run: true } || engine is null && !leave)
         {
-            bool Right(int i) => had[i] is { } h && (hold ? h.Light == places[i].Light : waving[Group(h.Light)] || leave && Group(h.Light) == 7);
+            bool Right(int i) => had[i] is { } h && (hold ? h.Light == places[i].Light : waving[Group(h.Light)] || leave && Group(h.Light) == 7 || Leaving(h.Light));
+            if (Leaves()) parting = true; else if (parting) { parting = false; for (int i = 0; i < 6; i++) if (dial[i]) Forget(i); } // in case the wave took a step meanwhile
             int run = 0; while (any && run < Used && Right(run)) run++; run = run == Places ? Places : run >= Period ? Period : 0;
             var want = (run > 0, Math.Max(run, Period), speed); if (engine != want || fresh)
             {   // a running wave whose length changes under it can get stuck (seen once, 2026-12-23, while the deck still called it running): stop it first, then let it start again
