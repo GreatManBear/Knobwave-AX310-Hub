@@ -3,21 +3,24 @@ using SkiaSharp;
 namespace Knobwave.Ui;
 
 /// Mic and master stay on the left; the apps beside them slide under your finger. Drag up or down to set a level,
-/// sideways to scroll, tap the bottom to mute, and tap the Mic or Master icon to choose the device.
+/// sideways to scroll, tap the bottom to mute, tap the Mic or Master icon to choose the device, and an app's icon to pin it to a knob.
 sealed class MixerPage(Engine e) : Page(e)
 {
     public override string Name => "Mixer";
     const float W = 800f / 6, Top = 150, Bottom = 372, Left = W * 2; const int MuteTop = 412, RowH = 64;
-    /// First app shown, which is the one on knob 3.
+    /// How far the apps are scrolled. Pinned apps next to Master stay.
     public int First { get; private set; }
     float pos, finger, dragFrom; double lastTick; AudioState? last; readonly Dictionary<string, float> peaks = []; bool animating;
     int downX, downY, lastY, lastX; double lastMove; float speed; string? grabbed; enum Drag { None, Level, Scroll } Drag drag;
-    string? picker; int pickScroll, pickFrom; // "mic" or "master" while choosing a device, "deck" for the deck's own sockets
+    string? picker; int pickScroll, pickFrom; // "mic" or "master" while choosing a device, "deck" for the deck's own sockets, "app:..." for an app's knob
     DeckLevel? deckGrab; int deckFrom;
 
+    int Fixed => E.Audio.State.Fixed; float Slide => Left + Fixed * W;
+    /// The app on one of the four places beside Master, as a place in the list.
+    public int At(int place) => place < Fixed ? place : First + place;
     int MaxFirst => Math.Max(0, E.Audio.State.Apps.Count - 4);
     public override void Enter() { E.Audio.Fast = true; last = null; picker = null; }
-    public override void Leave() => E.Audio.Fast = false;
+    public override void Leave() { E.Audio.Fast = false; First = 0; pos = 0; } // the knobs go back to their own apps
     bool falling, metersMoved; double metersDrawn; const double MeterGap = .1; // meters alone redraw at 10 a second, touch at full speed
     public override int WaitMs => animating ? 25 : falling || metersMoved ? 80 : 60000; // otherwise woken by the audio service
 
@@ -43,7 +46,7 @@ sealed class MixerPage(Engine e) : Page(e)
     }
     static int Pixels(float p) => (int)(MathF.Sqrt(Math.Clamp(p, 0, 1)) * 55);
     /// Everything the page draws except the meters.
-    static string Look(AudioState s) => string.Join("|", Channels(s).Select(c => $"{c.Key}{c.Name}{c.Volume:0.000}{c.Muted}{c.Active}")) + string.Join("|", s.Outputs.Concat(s.Inputs).Select(d => d.Id + d.IsDefault));
+    static string Look(AudioState s) => string.Join("|", Channels(s).Select(c => $"{c.Key}{c.Name}{c.Volume:0.000}{c.Muted}{c.Active}{c.Here}")) + string.Join("|", s.Outputs.Concat(s.Inputs).Select(d => d.Id + d.IsDefault));
     static IEnumerable<Channel> Channels(AudioState s) { if (s.Mic is { } a) yield return a; if (s.Master is { } b) yield return b; foreach (var c in s.Apps) yield return c; }
 
     public override void Paint(SKCanvas c)
@@ -52,24 +55,27 @@ sealed class MixerPage(Engine e) : Page(e)
         if (s.Mic is { } mic) Strip(c, 0, mic); if (s.Master is { } master) Strip(c, W, master);
         c.DrawRect(Left - 1, 72, 2, 390, Draw.Fill(Draw.Line));
         if (picker is not null) { PaintPicker(c); return; }
-        c.Save(); c.ClipRect(new SKRect(Left + 1, 56, 800, 480));
-        for (int i = 0; i < s.Apps.Count; i++) { float x = Left + (i - pos) * W; if (x > -W + Left && x < 800) Strip(c, x, s.Apps[i]); }
+        for (int i = 0; i < Fixed && i < s.Apps.Count; i++) Strip(c, Left + i * W, s.Apps[i]);
+        c.Save(); c.ClipRect(new SKRect(Slide + 1, 56, 800, 480));
+        for (int i = Fixed; i < s.Apps.Count; i++) { float x = Left + (i - pos) * W; if (x > -W + Slide && x < 800) Strip(c, x, s.Apps[i]); }
         c.Restore();
         if (s.Apps.Count == 0) c.Label("Apps show up here when they play sound", 533, 260, 19, Draw.Dim, false, SKTextAlign.Center);
         if (s.Apps.Count > 4)
         {   // scroll position, where the eye already is when swiping
-            float total = 160, w = total * 4 / s.Apps.Count, x0 = (Left + 800) / 2 - total / 2;
-            c.Box(new SKRect(x0, 472, x0 + total, 476), Draw.Raised, 2); float at = Math.Clamp(pos, 0, MaxFirst) / s.Apps.Count * total; c.Box(new SKRect(x0 + at, 472, x0 + at + w, 476), Draw.Accent, 2);
+            int all = s.Apps.Count - Fixed; float total = 160, w = total * (4 - Fixed) / all, x0 = (Slide + 800) / 2 - total / 2;
+            c.Box(new SKRect(x0, 472, x0 + total, 476), Draw.Raised, 2); float at = Math.Clamp(pos, 0, MaxFirst) / all * total; c.Box(new SKRect(x0 + at, 472, x0 + at + w, 476), Draw.Accent, 2);
         }
     }
 
     void Strip(SKCanvas c, float x, Channel ch)
     {
-        float mid = x + W / 2; bool device = ch.Key is "mic" or "master";
+        if (ch.Key == "") return; float mid = x + W / 2; bool device = ch.Key is "mic" or "master";
         if (device) { c.Glyph(ch.Key == "mic" ? Icons.Mic : Icons.Volume, mid - 8, 88, 32, ch.Colour); c.Glyph(Icons.Down, mid + 22, 90, 12, picker == ch.Key ? Draw.Accent : Draw.Dim); }
         else c.AppIcon(ch.Icon, ch.Name, SKRect.Create(mid - 20, 68, 40, 40), ch.Colour);
+        if (!device && KnobPlan.Pin(ch.Key) && Config.Current.KnobApps.Contains(ch.Key)) c.Glyph(Icons.Pin, mid + 34, 80, 13, Draw.Dim);
         c.Label(ch.Name, mid, 134, 17, ch.Active ? Draw.Text : Draw.Dim, true, SKTextAlign.Center, W - 12);
 
+        if (!ch.Here) { c.Box(new SKRect(mid - 14, Top, mid + 14, Bottom), Draw.Panel, 14); c.Label("Not playing", mid, 402, 15, Draw.Dim, false, SKTextAlign.Center); return; }
         var col = ch.Muted ? Draw.Dim : ch.Colour; float y = Bottom - (Bottom - Top) * ch.Volume;
         c.Box(new SKRect(mid - 14, Top, mid + 14, Bottom), Draw.Raised, 14);
         if (ch.Volume > .005f) { c.Save(); using var rr = new SKRoundRect(new SKRect(mid - 14, Top, mid + 14, Bottom), 14); c.ClipRoundRect(rr, antialias: true); c.DrawRect(mid - 14, y, 28, Bottom - y, Draw.Fill(col)); c.Restore(); }
@@ -104,7 +110,7 @@ sealed class MixerPage(Engine e) : Page(e)
     }
     void PaintPicker(SKCanvas c)
     {
-        if (picker == "deck") { PaintDeck(c); return; }
+        if (picker == "deck") { PaintDeck(c); return; } if (picker!.StartsWith("app:")) { PaintPin(c, picker[4..]); return; }
         c.Box(DeckPill, Draw.Raised, 19); c.Label("Deck sockets", DeckPill.MidX, DeckPill.MidY + 6, 16, Draw.Text, true, SKTextAlign.Center);
         c.Label(picker == "mic" ? "Microphone" : "Play sound through", Left + 20, 88, 19, Draw.Text, true); c.Glyph(Icons.Close, 772, 82, 18, Draw.Dim);
         c.Save(); c.ClipRect(new SKRect(Left + 1, 104, 800, 480));
@@ -117,9 +123,24 @@ sealed class MixerPage(Engine e) : Page(e)
         c.Restore();
     }
 
+    // Which knob an app keeps: four places as they are on the deck, and "any" to let it go.
+    static SKRect Place(int i) => i < 4 ? SKRect.Create(Left + 16 + i * 126, 176, 116, 132) : new(Left + 16, 336, 784, 396);
+    void PaintPin(SKCanvas c, string key)
+    {
+        var s = E.Audio.State; var a = s.Apps.FirstOrDefault(x => x.Key == key); var slots = Config.Current.KnobApps; int now = slots.IndexOf(key);
+        c.AppIcon(a?.Icon, a?.Name ?? key, SKRect.Create(Left + 20, 66, 36, 36), a?.Colour ?? Draw.Accent); c.Label(a?.Name ?? key, Left + 68, 92, 20, Draw.Text, true, max: 380); c.Glyph(Icons.Close, 772, 82, 18, Draw.Dim);
+        c.Label("Keep on knob", Left + 20, 150, 18, Draw.Dim);
+        for (int i = 0; i < 4; i++)
+        {
+            var r = Place(i); bool on = now == i; c.Box(r, on ? Draw.Accent : Draw.Raised, 16); c.Label($"{i + 3}", r.MidX, r.Top + 62, 40, on ? Draw.OnAccent : Draw.Text, true, SKTextAlign.Center);
+            string there = on ? "Here now" : slots[i] == KnobPlan.Game ? "Games" : KnobPlan.Pin(slots[i]) ? s.Apps.FirstOrDefault(x => x.Key == slots[i])?.Name ?? slots[i] : "Any app"; c.Label(there, r.MidX, r.Top + 104, 15, on ? Draw.OnAccent : Draw.Dim, false, SKTextAlign.Center, 104);
+        }
+        var any = Place(4); c.Box(any, now < 0 ? Draw.Panel : Draw.Raised, 16); c.Label(now < 0 ? "Not pinned: takes any free knob" : "Unpin", any.MidX, any.MidY + 6, 18, now < 0 ? Draw.Dim : Draw.Text, now >= 0, SKTextAlign.Center);
+    }
+
     public override bool Reselect()
     {
-        if (picker is not null) picker = null; else First = First >= MaxFirst ? 0 : Math.Min(MaxFirst, First + 4);
+        if (picker is not null) picker = null; else First = First >= MaxFirst ? 0 : Math.Min(MaxFirst, First + 4 - Fixed);
         E.Redraw(); return true;
     }
 
@@ -129,7 +150,7 @@ sealed class MixerPage(Engine e) : Page(e)
         {
             downX = lastX = t.X; downY = lastY = t.Y; drag = Drag.None; speed = 0; lastMove = Engine.Now; dragFrom = finger = pos; pickFrom = pickScroll;
             if (picker == "deck" && t.X > Left) { TouchDeck(t); return; }
-            var s = E.Audio.State; int i = (int)Math.Floor((t.X - Left) / W + pos);
+            var s = E.Audio.State; int i = (int)Math.Floor((t.X - Left) / W + (t.X < Slide ? 0 : pos));
             grabbed = t.X < W ? s.Mic?.Key : t.X < Left ? s.Master?.Key : picker is null && i >= 0 && i < s.Apps.Count ? s.Apps[i].Key : null;
             return;
         }
@@ -143,7 +164,7 @@ sealed class MixerPage(Engine e) : Page(e)
                 else if (Math.Abs(dx) > 14 && Math.Abs(dx) > Math.Abs(dy) && downX > Left) drag = Drag.Scroll;
                 else if (Math.Abs(dy) > 10 && Math.Abs(dy) >= Math.Abs(dx) && downY < MuteTop && grabbed is not null) { drag = Drag.Level; lastY = t.Y; }
             }
-            if (overList && drag == Drag.Scroll) { pickScroll = Math.Clamp(pickFrom - dy, 0, Math.Max(0, Devices.Count * RowH - 370)); E.Redraw(); }
+            if (overList && drag == Drag.Scroll) { if (!picker!.StartsWith("app:")) pickScroll = Math.Clamp(pickFrom - dy, 0, Math.Max(0, Devices.Count * RowH - 370)); E.Redraw(); }
             else if (drag == Drag.Scroll)
             {
                 double now = Engine.Now; float dt = (float)Math.Max(.005, now - lastMove); speed = speed * .4f + -(t.X - lastX) / W / dt * .6f; lastX = t.X; lastMove = now;
@@ -159,9 +180,11 @@ sealed class MixerPage(Engine e) : Page(e)
             if (overList)
             {
                 int i = (downY - 106 + pickScroll) / RowH;
-                if (DeckPill.Contains(downX, downY)) { picker = "deck"; E.Deck.ReadSound(); } else if (downY < 104) picker = null; else if (i < Devices.Count) { E.Audio.SetDefault(Devices[i].Id, picker == "mic"); picker = null; }
+                if (picker!.StartsWith("app:")) { int p = Enumerable.Range(0, 5).FirstOrDefault(n => Place(n).Contains(downX, downY), -1); if (p >= 0) E.PinApp(picker[4..], p == 4 ? -1 : p); if (p >= 0 || downY < 104) picker = null; }
+                else if (DeckPill.Contains(downX, downY)) { picker = "deck"; E.Deck.ReadSound(); } else if (downY < 104) picker = null; else if (i < Devices.Count) { E.Audio.SetDefault(Devices[i].Id, picker == "mic"); picker = null; }
             }
             else if (downX < Left && downY < 142) { string k = downX < W ? "mic" : "master"; picker = picker == k ? null : k; pickScroll = 0; }
+            else if (downY < 142 && !string.IsNullOrEmpty(grabbed)) picker = "app:" + grabbed;
             else if (downY >= MuteTop - 4 && grabbed is not null) E.Audio.ToggleMute(grabbed);
         }
         drag = Drag.None; lastTick = Engine.Now; E.Redraw();

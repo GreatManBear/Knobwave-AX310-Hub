@@ -1,48 +1,33 @@
 # Knobwave - AX310 Hub
 
-A new app for the **AVerMedia Live Streamer AX310**. It turns the screen, knobs, buttons and lights into a small control
-deck for your Windows PC. No account, no Creator Central, no driver.
+An unofficial Windows app for the **AVerMedia Live Streamer AX310**. It replaces Creator Central and needs no account.
 
 ![Knobwave's pages](docs/screens.jpg)
 
-- **Mixer:** a slider and a knob for every app, plus microphone and master.
-- **Video:** YouTube, any website, or a window of your PC, with touch.
-  **Watch here** shows the video from your PC on the deck too, in step with it.
-  Keep it on both, only on the deck, or only on the PC.
-- **Hub:** weather, the newest headlines, and markets with pre-market and after-hours prices.
-- **Home:** whatever you have in Google Home or Home Assistant.
-- **Security:** live cameras with sound, talk and spoken replies; locks, doors, alarms and detectors.
+## Why
+
+The original app, Creator Central, requires a login and is slow. The hardware is good, and you can find it cheap now. This
+app makes it usable without the original one.
+
+## What it does
+
+- **Mixer:** volume and mute per app, plus microphone and master. Apps can be pinned to a knob; games go to knob 5.
+- **Video:** YouTube, any website or a PC window on the deck, with touch. Videos playing on the PC can be moved over.
+- **Hub:** weather, headlines, market prices.
+- **Home and Security:** devices, cameras and locks from Google Home or Home Assistant.
 - **PC:** load, temperatures, power plans.
-- **Apps:** programs, shortcuts, sounds, timers and more, on tiles you choose. The four buttons can do the same.
-- **Lights:** a rainbow snake that crawls from knob to knob, or waves and other effects. Turn a knob and its ring shows the volume.
-- **Screen saver:** time, weather, markets and headlines after a minute without a touch, or with a tap on the time.
-- **Rests when you do:** dims after 5 minutes without PC or deck, never over a video, and goes dark with your PC's screens.
-  Follows Good night in
-  [LumaGuard Desktop](https://github.com/GreatManBear/lumaguard-desktop).
+- **Apps:** tiles for programs, shortcuts, sounds and timers.
+- **Lights:** effects for the knob rings, buttons and strip.
+- **Idle:** a clock screen after a minute, dimmed after 5 minutes, off when the PC's screens are off.
 
 ## Install
 
-Needs Windows 11 24H2.
+Needs Windows 11 24H2. Download **Knobwave-Setup.exe** from the [latest release](https://github.com/GreatManBear/Knobwave-AX310-Hub/releases/latest),
+or unzip **Knobwave-win-x64.zip** and start `Knobwave.exe`. Close Creator Central first: only one app can use the deck.
 
-Download and run **Knobwave-Setup.exe** from the [latest release](https://github.com/GreatManBear/Knobwave-AX310-Hub/releases/latest). It
-starts with Windows if you like, and you can remove it under Settings > Apps. Prefer no installer? Unzip
-**Knobwave-win-x64.zip** and start `Knobwave.exe`.
+The files are not signed, so Windows may warn: **More info > Run anyway**. GitHub builds them from this code.
 
-Neither is signed, so Windows may warn the first time: **More info > Run anyway**. GitHub builds both from the code you
-see here.
-
-To build it yourself, get the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and run:
-
-```
-git clone https://github.com/GreatManBear/knobwave
-cd knobwave
-dotnet publish src -c Release -o app
-app\Knobwave.exe
-```
-
-Right-click the tray icon to sign in to Google Home, connect Home Assistant, choose buttons and apps, show a clock on the
-sign-in screen, add the Chrome button or edit the settings.
-No deck at hand? Try `app\Knobwave.exe --sim`.
+Accounts, buttons and settings are in the tray icon's menu.
 
 ## Buttons
 
@@ -54,14 +39,43 @@ No deck at hand? Try `app\Knobwave.exe --sim`.
 | Bottom left | Hub, then the next tab | Clock |
 | Bottom right | Play / pause | Next track |
 
-## Good to know
+## How it works
 
-- Google has no public API for PCs, so Knobwave works through [home.google.com](https://home.google.com) in its own
+The deck is a USB HID device (`07CA:1310`), so Windows needs no extra driver.
+
+- **Screen:** 800x480. Each picture is a JPEG, sent in 1024-byte reports with a checksum. A picture is only sent when
+  something changed, and only the changed parts are compressed again.
+- **Input:** the deck reports touch, knobs and buttons.
+- **Lights:** 96 of them, set through registers. The wave and snake are loaded once and then run on the deck itself.
+- **Audio:** the deck is a normal sound card. App volumes are set through Windows, not on the deck.
+- **Video and websites:** pages run in a hidden WebView2 browser, and its picture goes to the deck.
+- **Google Home:** there is no public API for PCs, so the app uses [home.google.com](https://home.google.com) in that
   browser. A change by Google can break it.
-- A lock shows as unlocked only when the lock itself reports it. PINs are never saved.
-- Nothing is collected. Knobwave only talks to the services you use.
-- Weather is for where your PC is, if Windows allows it: rounded to about 10 km and sent only to Open-Meteo. Or set `city` in
-  `config.json`; `"off"` turns it off.
-- Early days: built and tested with one deck on one PC.
 
-MIT licence. Protocol work by Christian Parpart, see [NOTICE.md](NOTICE.md). Not affiliated with AVerMedia.
+## How it was made
+
+Written in C# / .NET 10 with Claude Code. The USB protocol comes from
+[christianparpart/ax310](https://github.com/christianparpart/ax310); the light patterns were worked out by testing on a real
+deck. Nothing from AVerMedia is included. Tested with one deck on one PC.
+
+## Build
+
+With the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0):
+
+```
+git clone https://github.com/GreatManBear/Knobwave-AX310-Hub
+cd Knobwave-AX310-Hub
+dotnet publish src -c Release -o app
+app\Knobwave.exe
+```
+
+`app\Knobwave.exe --sim` runs it without a deck.
+
+## Privacy
+
+- No data is collected. The app only talks to the services you use.
+- Lock PINs are not saved. A lock shows as unlocked only after the lock reports it.
+- Weather uses the PC's location if Windows allows it, rounded to about 10 km and sent only to Open-Meteo. Set `city` in
+  `config.json` to change it, or `"off"` to turn it off.
+
+MIT licence, see [NOTICE.md](NOTICE.md) for credits. Not affiliated with AVerMedia.

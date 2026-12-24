@@ -7,9 +7,17 @@ using NAudio.CoreAudioApi.Interfaces;
 using SkiaSharp;
 namespace Knobwave.Audio;
 
-public sealed record Channel(string Key, string Name, SKImage? Icon, SKColor Colour, float Volume, bool Muted, float Peak, bool Active);
+public sealed record Channel(string Key, string Name, SKImage? Icon, SKColor Colour, float Volume, bool Muted, float Peak, bool Active)
+{
+    /// False for a pinned app that is not playing (its knob waits for it), and for a knob with nothing on it (no key).
+    public bool Here { get; init; } = true;
+}
 public sealed record Endpoint(string Id, string Name, string Device, bool IsDefault);
-public sealed record AudioState(Channel? Mic, Channel? Master, IReadOnlyList<Channel> Apps, IReadOnlyList<Endpoint> Outputs, IReadOnlyList<Endpoint> Inputs);
+public sealed record AudioState(Channel? Mic, Channel? Master, IReadOnlyList<Channel> Apps, IReadOnlyList<Endpoint> Outputs, IReadOnlyList<Endpoint> Inputs)
+{
+    /// How many apps from knob 3 on are pinned and do not slide.
+    public int Fixed { get; init; }
+}
 
 /// Owns every Core Audio object on one thread. The UI reads immutable snapshots and posts changes.
 /// Asleep unless Windows reports a change, a knob moves, or the mixer is on screen (Fast).
@@ -29,25 +37,29 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
     sealed class App
     {
         public required string Key, Name; public SKImage? Icon; public SKColor Colour;
-        public List<AudioSessionControl> Sessions = []; public long LastActive, LastSeen; public float Volume = 1, Peak; public bool Muted, Active;
+        public List<AudioSessionControl> Sessions = []; public long LastActive, LastSeen; public float Volume = 1, Peak; public bool Muted, Active, IsGame, Kept;
     }
 
     readonly ConcurrentQueue<Action> work = new(); readonly AutoResetEvent wake = new(false);
-    readonly Dictionary<string, App> apps = []; readonly List<App> order = [];
+    readonly Dictionary<string, App> apps = [], away = []; List<App> order = []; string playing = ""; int held;
     readonly Dictionary<string, MMDevice> devices = []; IReadOnlyList<Endpoint> outputs = [], inputs = [];
     MMDevice? output, input; volatile bool stop; readonly Thread thread;
 
-    public AudioService() { thread = new Thread(Run) { IsBackground = true, Name = "audio", Priority = ThreadPriority.BelowNormal }; thread.Start(); }
-    public void Dispose() { stop = true; wake.Set(); thread.Join(1000); }
+    static readonly App nothing = new() { Key = "", Name = "" };
+    /// For tests: show this and touch no sound.
+    public void Pretend(AudioState s) { lock (work) { pretend = true; State = s; } Changed?.Invoke(); } volatile bool pretend;
 
-    void Post(Action a) { work.Enqueue(a); wake.Set(); }
+    public AudioService() { Config.Changed += Rescan; thread = new Thread(Run) { IsBackground = true, Name = "audio", Priority = ThreadPriority.BelowNormal }; thread.Start(); }
+    public void Dispose() { Config.Changed -= Rescan; stop = true; wake.Set(); thread.Join(1000); }
+
+    void Post(Action a) { if (pretend) return; work.Enqueue(a); wake.Set(); }
 
     public void Change(string key, float delta) => Post(() =>
     {
         if (EndpointVolume(key) is { } ep) { ep.MasterVolumeLevelScalar = Math.Clamp(ep.MasterVolumeLevelScalar + delta, 0, 1); if (delta > 0 && ep.Mute) ep.Mute = false; }
         else if (apps.TryGetValue(key, out var a))
         {
-            ReadVolume(a); float v = Math.Clamp(a.Volume + delta, 0, 1); a.Volume = v; if (delta > 0) a.Muted = false;
+            a.LastActive = Environment.TickCount64; ReadVolume(a); float v = Math.Clamp(a.Volume + delta, 0, 1); a.Volume = v; if (delta > 0) a.Muted = false;
             foreach (var s in a.Sessions) Try(() => { s.SimpleAudioVolume.Volume = v; if (delta > 0 && s.SimpleAudioVolume.Mute) s.SimpleAudioVolume.Mute = false; });
         }
     });
@@ -79,6 +91,7 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
         var en = new MMDeviceEnumerator(); en.RegisterEndpointNotificationCallback(this); long lastScan = 0, lastVolumes = 0, lastStates = 0;
         while (!stop)
         {
+            if (pretend) { wake.WaitOne(1000); continue; }
             bool posted = false;
             try
             {
@@ -126,14 +139,16 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
         foreach (var a in apps.Values.ToList())
         {
             if (a.Sessions.Count > 0) a.LastSeen = now;
-            else if (now - a.LastSeen > 5000) { apps.Remove(a.Key); order.Remove(a); }
+            else if (now - a.LastSeen > 5000) { apps.Remove(a.Key); order.Remove(a); if (Pinned(a.Key)) { a.Active = a.Muted = false; a.Peak = 0; away[a.Key] = a; } }
         }
         Arrange(now);
     }
-    static Endpoint Describe(MMDevice d, string? def)
+    // Reading a device's name takes Windows about 30 ms of work, everything else in a scan 5 ms together. So names are read once.
+    readonly ConcurrentDictionary<string, string> names = new();
+    Endpoint Describe(MMDevice d, string? def)
     {
-        string full = d.FriendlyName; int p = full.IndexOf(" (");
-        return p > 0 && full.EndsWith(')') ? new(d.ID, full[..p], full[(p + 2)..^1], d.ID == def) : new(d.ID, full, "", d.ID == def);
+        string id = d.ID, full = names.GetOrAdd(id, _ => d.FriendlyName); int p = full.IndexOf(" (");
+        return p > 0 && full.EndsWith(')') ? new(id, full[..p], full[(p + 2)..^1], id == def) : new(id, full, "", id == def);
     }
 
     void Add(AudioSessionControl s)
@@ -155,33 +170,39 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
             if (name == "" && path is null) name = "System sounds";
             if (name == "") try { name = FileVersionInfo.GetVersionInfo(path!).FileDescription?.Trim() ?? ""; } catch { }
             if (name == "") name = Path.GetFileNameWithoutExtension(path)!;
-            var (icon, colour) = Native.Icon(path);
-            apps[key] = a = new App { Key = key, Name = name, Icon = icon, Colour = colour };
+            var (icon, colour) = Native.Icon(path); away.Remove(key);
+            apps[key] = a = new App { Key = key, Name = name, Icon = icon, Colour = colour, IsGame = Games.Is(path) }; if (a.IsGame) Log.Write("audio: a game, " + name);
         }
         a.Sessions.Add(s);
     }
 
-    /// The order stays put so a knob never changes meaning under your hand. New apps join at the end,
-    /// or at the front if they are making sound and something ahead of them has been silent for a minute.
+    static bool Pinned(string key) => KnobPlan.Pin(key) && Config.Current.KnobApps.Contains(key);
     void Arrange(long now)
     {
         foreach (var a in apps.Values)
             if (a.Sessions.Any(s => { try { return s.State == AudioSessionState.AudioSessionStateActive; } catch { return false; } })) { a.Active = true; a.LastActive = now; } else a.Active = false;
+        order.RemoveAll(a => a == nothing || !apps.ContainsValue(a)); order.AddRange(apps.Values.Where(a => !order.Contains(a)).OrderByDescending(a => a.Active).ThenBy(a => a.Name).ToList());
 
-        var pins = Config.Current.PinnedApps.Select(p => p.ToLowerInvariant()).ToList();
-        foreach (var a in apps.Values.Where(a => !order.Contains(a)).OrderBy(a => a.Key == "system sounds").ThenByDescending(a => a.Active).ThenBy(a => a.Name).ToList())
-        {
-            order.Add(a); int at = order.Count - 1;
-            if (!a.Active || at < 4) continue;
-            int idle = order.FindIndex(x => !pins.Contains(x.Key) && now - x.LastActive > 60000);
-            if (idle >= 0 && idle < 4) (order[idle], order[at]) = (order[at], order[idle]);
-        }
-        for (int p = 0, pos = 0; p < pins.Count; p++)
-        {
-            int cur = order.FindIndex(x => x.Key == pins[p]); if (cur < 0) continue;
-            if (cur != pos) (order[cur], order[pos]) = (order[pos], order[cur]);
-            pos++;
-        }
+        var slots = Config.Current.KnobApps; var line = KnobPlan.Line(order.Select(a => new KnobPlan.Heard(a.Key, a.Active, now - a.LastActive, a.IsGame)), slots, playing);
+        held = KnobPlan.Fixed(slots); order = line.Select(k => k == "" ? nothing : apps.TryGetValue(k, out var a) ? a : Away(k)).ToList(); playing = order.FirstOrDefault(a => a.IsGame && a.Active)?.Key ?? playing;
+        foreach (var a in order) if (!a.Kept && a.Icon is not null && Pinned(a.Key)) { a.Kept = true; Keep(a); }
+    }
+
+    // The icon of a pinned app is kept in a small file, to show on its knob before the app has started.
+    static string IconFile(string key) => Path.Combine(Config.Dir, "icons", string.Concat(key.Split(Path.GetInvalidFileNameChars())) + ".png");
+    static void Keep(App a)
+    {
+        string f = IconFile(a.Key); if (File.Exists(f)) return;
+        try { Directory.CreateDirectory(Path.GetDirectoryName(f)!); using var d = a.Icon!.Encode(SKEncodedImageFormat.Png, 100); File.WriteAllBytes(f, d.ToArray()); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Write("icon not kept: " + e.Message); }
+    }
+    App Away(string key)
+    {
+        if (away.TryGetValue(key, out var a)) return a;
+        string name = Config.Current.AppNames.FirstOrDefault(x => x.Key.Equals(key, StringComparison.OrdinalIgnoreCase)).Value ?? char.ToUpper(key[0]) + key[1..];
+        SKImage? icon = null; var colour = Native.Neutral;
+        try { if (File.Exists(IconFile(key))) { using var b = SKBitmap.Decode(IconFile(key)); icon = SKImage.FromBitmap(b); colour = Native.Dominant(b); } } catch (Exception e) when (e is IOException or ArgumentException) { }
+        if (icon is null) foreach (var p in Process.GetProcessesByName(key)) { if (icon is null) (icon, colour) = Native.Icon(Native.ProcessPath(p.Id)); p.Dispose(); } // running, but has not made a sound yet
+        return away[key] = new App { Key = key, Name = name, Icon = icon, Colour = colour, Volume = 0 };
     }
 
     static void ReadVolume(App a) { if (a.Sessions.Count > 0) Try(() => { var v = a.Sessions[0].SimpleAudioVolume; a.Volume = v.Volume; a.Muted = v.Mute; }); }
@@ -196,10 +217,10 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
             a.Peak = peak;
         }
         var next = new AudioState(Device("mic", "Mic", input, new SKColor(0xE8, 0x6A, 0x6A), State.Mic, volumes), Device("master", "Master", output, new SKColor(0xF2, 0xEE, 0xE6), State.Master, volumes),
-            order.Select(a => new Channel(a.Key, a.Name, a.Icon, a.Colour, a.Volume, a.Muted, a.Peak, a.Active)).ToList(), outputs, inputs);
+            order.Select(a => new Channel(a.Key, a.Name, a.Icon, a.Colour, a.Volume, a.Muted, a.Peak, a.Active) { Here = apps.ContainsKey(a.Key) }).ToList(), outputs, inputs) { Fixed = held };
         var old = State;
-        if (old.Mic == next.Mic && old.Master == next.Master && ReferenceEquals(old.Outputs, next.Outputs) && ReferenceEquals(old.Inputs, next.Inputs) && old.Apps.SequenceEqual(next.Apps)) return;
-        State = next; Changed?.Invoke();
+        if (old.Mic == next.Mic && old.Master == next.Master && ReferenceEquals(old.Outputs, next.Outputs) && ReferenceEquals(old.Inputs, next.Inputs) && old.Fixed == next.Fixed && old.Apps.SequenceEqual(next.Apps)) return;
+        lock (work) { if (pretend) return; State = next; } Changed?.Invoke();
     }
 
     Channel? Device(string key, string name, MMDevice? d, SKColor c, Channel? was, bool volumes)
@@ -210,12 +231,13 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
     }
 
     // Windows calls these from its own threads.
-    void Rescan() { rescan = true; wake.Set(); }
+    public void Rescan() { rescan = true; wake.Set(); }
     public void OnDeviceStateChanged(string deviceId, DeviceState newState) => Rescan();
-    public void OnDeviceAdded(string pwstrDeviceId) => Rescan();
+    public void OnDeviceAdded(string pwstrDeviceId) { names.TryRemove(pwstrDeviceId, out _); Rescan(); }
     public void OnDeviceRemoved(string deviceId) => Rescan();
     public void OnDefaultDeviceChanged(DataFlow flow, Role role, string defaultDeviceId) => Rescan();
-    public void OnPropertyValueChanged(string pwstrDeviceId, PropertyKey key) { }
+    static readonly Guid name = new("a45c254e-df1c-4efd-8020-67d146a850e0"); // PKEY_Device_FriendlyName and its parts
+    public void OnPropertyValueChanged(string pwstrDeviceId, PropertyKey key) { if (key.formatId == name && names.TryRemove(pwstrDeviceId, out _)) Rescan(); }
 }
 
 /// Undocumented but stable since Windows 7; the same call every audio switcher uses.
@@ -243,7 +265,7 @@ static class Native
         finally { CloseHandle(h); }
     }
 
-    static readonly SKColor Neutral = new(0x8F, 0xA3, 0xB8);
+    public static readonly SKColor Neutral = new(0x8F, 0xA3, 0xB8);
     public static (SKImage?, SKColor) Icon(string? path)
     {
         if (path is null) return (null, Neutral);
@@ -260,7 +282,7 @@ static class Native
     }
 
     /// The icon's main hue, evened out so every fader is equally readable.
-    static SKColor Dominant(SKBitmap b)
+    public static SKColor Dominant(SKBitmap b)
     {
         var weight = new float[24];
         for (int y = 0; y < b.Height; y += 2) for (int x = 0; x < b.Width; x += 2)

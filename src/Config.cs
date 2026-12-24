@@ -24,8 +24,11 @@ public sealed class Config
     public string SmartHome { get; set; } = "auto";
     /// auto (from Windows' region), metric or imperial.
     public string Units { get; set; } = "auto";
-    /// Process names (no .exe) that always get the first mixer slots, in this order.
-    public List<string> PinnedApps { get; set; } = [];
+    /// What knobs 3 to 6 are for: a program's name without .exe ("chrome"), "game" for the game that runs, or "" for any app.
+    /// Easier on the deck: tap an app's icon in the mixer.
+    public List<string> KnobApps { get; set; } = ["", "", "game", ""];
+    /// Before 1.2: moved to KnobApps.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public List<string>? PinnedApps { get; set; }
     public List<string> HiddenApps { get; set; } = [];
     /// Process name -> label
     public Dictionary<string, string> AppNames { get; set; } = new() { ["msedgewebview2"] = "Web player" };
@@ -141,6 +144,9 @@ public sealed class Config
             var c = JsonSerializer.Deserialize<Config>(text, Json);
             if (c is null) return;
             c.MaxFps = Math.Clamp(c.MaxFps, 5, 60);
+            var asked = c.KnobApps ?? []; if (c.PinnedApps is { Count: > 0 } old && !asked.Any(Audio.KnobPlan.Pin)) asked = [.. old, .. asked.Skip(old.Count)];
+            c.PinnedApps = null; var knobs = asked.Take(4).Select(k => k.Trim().ToLowerInvariant()).Select(k => k.EndsWith(".exe") ? k[..^4] : k).ToList(); while (knobs.Count < 4) knobs.Add("");
+            for (int i = 1; i < 4; i++) if (knobs[i] != "" && knobs.IndexOf(knobs[i]) < i) knobs[i] = ""; c.KnobApps = knobs;
             c.LightSpeed = Math.Clamp(c.LightSpeed, 1, 10); c.LightBrightness = Math.Clamp(c.LightBrightness, 10, 100);
             c.JpegQuality = Math.Clamp(c.JpegQuality, 40, 95);
             c.VolumeStepPercent = Math.Clamp(c.VolumeStepPercent, 1, 20);

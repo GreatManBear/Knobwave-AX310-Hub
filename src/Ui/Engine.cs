@@ -126,7 +126,7 @@ sealed class Engine : IDisposable
                     if (++frames % 5000 == 0) { Log.Write($"5000 frames, {drawMs / 5000:0.0} ms to draw each"); drawMs = 0; }
                 }
                 wait = Math.Min(Math.Min(rest.Now == Shade.Bright ? page.WaitMs : Math.Max(250, page.WaitMs), rest.WaitMs(Now, lastUse)), (60 - clock.Second) * 1000 + 20);
-                if (pressedAt > 0 && !pressing) wait = Math.Min(wait, 60); if (heldSince > 0) wait = Math.Min(wait, 60); if (TimerEnds > 0) wait = Math.Min(wait, (int)Math.Clamp(TimerLeft * 1000 + 5, 1, 60000));
+                if (pressedAt > 0 && !pressing) wait = Math.Min(wait, 60); if (heldSince > 0) wait = Math.Min(wait, 60); if (TimerEnds > 0) wait = Math.Min(wait, (int)Math.Clamp(TimerLeft * 1000 + 5, 1, 60000)); if (flashUntil > 0) wait = Math.Min(wait, (int)Math.Clamp((flashUntil - Now) * 1000 + 5, 1, 60000));
                 if (show.Animated) wait = Math.Min(wait, (int)Math.Clamp((shownAt + show.Every - Now) * 1000 + 1, 1, 250));
                 if (Config.Current.IdleClockMinutes is > 0 and var idle && page != this.clock && !page.FullScreen) wait = Math.Min(wait, (int)Math.Clamp((lastUse + idle * 60 - Now) * 1000 + 20, 1, 60000));
                 if (watched.Count > 0) wait = Math.Min(wait, 500); if (toastAt > 0) wait = Math.Min(wait, (int)(toastLeft * 1000) + 10);
@@ -186,6 +186,7 @@ sealed class Engine : IDisposable
             case ButtonPressed b: heldButton = b.Button; heldSince = Now; if (page == pages[b.Button]) page.Reselect(); else Go(b.Button); dirty = true; break;
             case KnobTurned k when page.Knob(k.Knob, k.Delta): Lights(); dirty = true; break;
             case KnobTurned k when ChannelFor(k.Knob) is { } ch: turned[k.Knob] = Now; Audio.Change(ch.Key, k.Delta * Config.Current.VolumeStepPercent / 100f); VolumeToast(ch.Key); Lights(); break;
+            case KnobTurned or KnobPushed when page != mixer && Waiting(e) is { } name: Toast(name + " isn't playing"); break;
             case KnobPushed k when ChannelFor(k.Knob) is { } ch: turned[k.Knob] = Now; Audio.ToggleMute(ch.Key); VolumeToast(ch.Key); Lights(); break;
             case TouchEvent t:
                 pressing = t.Phase != TouchPhase.Up; if (t.Phase == TouchPhase.Down) { pressX = t.X; pressY = t.Y; } else if (Math.Abs(t.X - pressX) + Math.Abs(t.Y - pressY) > 24) pressedAt = -1; if (t.Phase == TouchPhase.Down) pressedAt = Now; dirty = true;
@@ -289,7 +290,7 @@ sealed class Engine : IDisposable
     /// As loud here as it was there: the video's own volume, times the browser's in the mixer, against that of the deck's player.
     double? Loudness(double? video, string program, bool quietly = false)
     {
-        if (video is not { } v) return null; Channel? Of(string key) => Audio.State.Apps.FirstOrDefault(a => a.Key == key); double there = Of(program) is { } b ? b.Muted ? 0 : b.Volume : 1, here = Of("msedgewebview2")?.Volume ?? 1;
+        if (video is not { } v) return null; Channel? Of(string key) => Audio.State.Apps.FirstOrDefault(a => a.Key == key && a.Here); double there = Of(program) is { } b ? b.Muted ? 0 : b.Volume : 1, here = Of("msedgewebview2")?.Volume ?? 1;
         double x = here > .01 ? Math.Clamp(v * there / here, 0, 1) : v; if (Config.Current.VideoVolume is not { } old || Math.Abs(old - x) > .004) { Config.Current.VideoVolume = x; Config.Save(); } Web.Level = x; if (!quietly) Log.Write($"video: volume {v:P0} at {there:P0} there, {x:P0} at {here:P0} here"); return x;
     }
     /// Tests look here instead of opening the video.
@@ -328,12 +329,16 @@ sealed class Engine : IDisposable
         Audio.Listening = show.Listens;
     }
 
-    /// Knob 1 = mic, 2 = master, 3-6 = the four apps the mixer is scrolled to. Same on every page.
+    /// Knob 1 = mic, 2 = master, 3-6 = the four apps the mixer shows. Same on every page. Null when nothing plays there.
     public Channel? ChannelFor(int knob)
     {
         var s = Audio.State; if (knob == 0) return s.Mic; if (knob == 1) return s.Master;
-        int i = mixer.First + knob - 2; return i < s.Apps.Count ? s.Apps[i] : null;
+        int i = mixer.At(knob - 2); return i < s.Apps.Count && s.Apps[i].Here ? s.Apps[i] : null;
     }
+    /// The pinned app a knob waits for.
+    string? Waiting(DeckEvent e) { int k = (e is KnobTurned t ? t.Knob : ((KnobPushed)e).Knob) - 2; if (k < 0) return null; int i = mixer.At(k); return i < Audio.State.Apps.Count && Audio.State.Apps[i] is { Here: false, Key: not "" } a ? a.Name : null; }
+    public void PinApp(string key, int slot) { Config.Current.KnobApps = KnobPlan.Move(Config.Current.KnobApps, key, slot); Config.Save(); Audio.Rescan(); dirty = true; }
+    public int Tabs => pages.Length;
     void VolumeToast(string key) { if (page == mixer) return; toastKey = key; toastAt = Now; toastFor = 1.5; dirty = true; }
 
     void Paint(SKCanvas c)
