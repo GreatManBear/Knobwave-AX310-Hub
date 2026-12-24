@@ -47,7 +47,7 @@ public sealed class UsbDeck : IDeck
 
     public UsbDeck()
     {
-        decoder = new(e => { if (resting) Unrest(); Event?.Invoke(e); });
+        decoder = new(e => { if (resting) Unrest(); Event?.Invoke(e); }, SetKnob);
         DeviceList.Local.Changed += Arrived;
         thread = new Thread(Run) { IsBackground = true, Name = "deck" };
         thread.Start(); new Thread(SendFeatures) { IsBackground = true, Name = "deck lights" }.Start();
@@ -80,7 +80,7 @@ public sealed class UsbDeck : IDeck
         Wake(s);
         decoder.Reset();
         lock (write) { stream = s; Connected = true; }
-        SetStatus("Connected");
+        SetStatus("Connected"); for (int i = 0; i < 5; i++) if (Read(0x27, 6) is { } levels) { decoder.Levels(levels); break; }
         Event?.Invoke(new DeckConnected());
         var buf = new byte[65]; var silence = Stopwatch.StartNew(); var vendorCheck = Stopwatch.StartNew(); int rewakes = 0;
         while (!stop)
@@ -92,7 +92,7 @@ public sealed class UsbDeck : IDeck
                 if (n >= 59) decoder.Feed(buf.AsSpan(1, 58));
             }
             catch (TimeoutException) { }
-            decoder.Tick(); if (wantSound) AskSound(s);
+            decoder.Tick(); decoder.Rise(Environment.TickCount64); if (wantSound) AskSound(s);
             if (vendorCheck.ElapsedMilliseconds > 5000) { vendorCheck.Restart(); if (VendorAppRunning) return; }
             // An awake deck reports ~10x/s even when idle. Silence means it fell asleep (e.g. PC resumed).
             if (silence.ElapsedMilliseconds > 5000)
@@ -103,6 +103,8 @@ public sealed class UsbDeck : IDeck
             }
         }
     }
+
+    void SetKnob(int knob, int level) { lock (write) { if (stream is null) return; stream.SetFeature(Protocol.KnobLevel(knob, level)); if (knob == 0) stream.SetFeature(Protocol.MicLevel(level)); } }
 
     void Wake(HidStream s)
     {

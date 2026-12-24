@@ -23,6 +23,10 @@ static class Protocol
     public static byte[] Get(byte address, byte length) => Command(0x81, 0x10, address, length);
     /// Headphone socket, line-out socket, microphone gain.
     public static byte LevelAddress(DeckLevel l) => l switch { DeckLevel.Headphones => 0x3C, DeckLevel.LineOut => 0x3D, _ => 0x1F };
+    /// The deck's own volume for each knob's track, 0 to 20. A knob moves it by itself and says nothing more once it is at an end.
+    public static byte[] KnobLevel(int knob, int level) => Set((byte)(0x27 + knob), (byte)Math.Clamp(level, 0, 20));
+    /// The microphone's is kept in a second place too.
+    public static byte[] MicLevel(int level) => Set(0x35, (byte)Math.Clamp(level, 0, 20));
     static byte[] Identity => Command(0x81, 0x01, 0, 0);
     static byte[] Serial => Command(0x81, 0xA0, 0, 1);
     static byte[] Commit { get { var b = new byte[65]; b[1] = 0xFE; b[3] = 5; b[4] = 0xB2; b[5] = 0xB7; return b; } }
@@ -111,12 +115,25 @@ public record DeckConnected : DeckEvent;
 public record DeckSoundRead : DeckEvent;
 
 /// Turns raw 58-byte input reports into events.
-public sealed class ReportDecoder(Action<DeckEvent> emit)
+public sealed class ReportDecoder(Action<DeckEvent> emit, Action<int, int>? setLevel = null)
 {
+    // What a knob reports is the deck's own volume for its track, 0 to 20, and at either end it reports nothing more. So that volume is put back near the
+    // top every few clicks: the knob never gets to an end, and what the deck plays stays as loud as it was. A report keeps the old number until the
+    // next click, which counts from the new one.
+    public const int Home = 18, Low = 15, High = 20; readonly int[] put = [-1, -1, -1, -1, -1, -1], rising = [-1, -1, -1, -1, -1, -1]; long rose;
+    void Put(int i, int level) { if (setLevel is null) return; put[i] = level; setLevel(i, level); }
+    /// The levels as the deck holds them after connecting. Low ones come up a step at a time, so nothing is suddenly loud.
+    public void Levels(ReadOnlySpan<byte> now) { for (int i = 0; i < 6; i++) { int v = now[i] & 31; put[i] = v; if (v >= High) Put(i, Home); else if (v <= Low) rising[i] = v; } }
+    public void Rise(long now)
+    {
+        if (now - rose < 200) return; rose = now;
+        for (int i = 0; i < 6; i++) if (rising[i] >= 0) { Put(i, ++rising[i]); if (rising[i] >= Home) rising[i] = -1; }
+    }
+
     static readonly byte[] ButtonBit = [0x08, 0x04, 0x02, 0x01];
     bool seeded, touching; int tx, ty; byte buttons, push; readonly byte[] knobs = new byte[6]; long lastTouch;
 
-    public void Reset() { Release(); seeded = false; buttons = push = 0; }
+    public void Reset() { Release(); seeded = false; buttons = push = 0; put.AsSpan().Fill(-1); rising.AsSpan().Fill(-1); }
 
     void Release() { if (touching) { touching = false; emit(new TouchEvent(TouchPhase.Up, tx, ty)); } }
 
@@ -147,10 +164,13 @@ public sealed class ReportDecoder(Action<DeckEvent> emit)
         for (int i = 0; i < 6; i++)
         {
             if ((r[6] & ~push & 1 << i) != 0) emit(new KnobPushed(i));
-            // Wrapping relative counter; it also jumps on pushes, so only count it while touched.
-            int d = (sbyte)(byte)(r[8 + i] - knobs[i]);
-            knobs[i] = r[8 + i];
-            if (d != 0 && Math.Abs(d) < 24 && (r[7] & 1 << i) != 0) emit(new KnobTurned(i, d));
+            // The bits above the level change on pushes. A change without a finger on the knob is not a turn.
+            int v = r[8 + i] & 31, was = knobs[i] & 31, d = v - was; knobs[i] = r[8 + i]; if (d == 0) continue;
+            if (put[i] >= 0 && Math.Abs(v - put[i]) <= Math.Abs(d)) d = v - put[i]; put[i] = -1; // or it was turned just before the level was put back
+            if (v > Low) rising[i] = -1;
+            if (rising[i] >= 0) { rising[i] = v; if (v <= 2) Put(i, rising[i] = 5); } // still on its way up
+            else if (v is <= Low or >= High) Put(i, Home);
+            if (d != 0 && (r[7] & 1 << i) != 0) emit(new KnobTurned(i, d));
         }
         push = r[6];
     }

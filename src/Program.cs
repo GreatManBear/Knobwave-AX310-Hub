@@ -78,6 +78,22 @@ static class Program
         check($"150 small changes, at most {most} squares each, give the same file as starting over", same && most < 60); var kept = writer.Write(at, pix.RowBytes, 90); check("nothing changed, nothing written", writer.Changed == 0 && ReferenceEquals(kept, writer.Write(at, pix.RowBytes, 90)));
     }
 
+    /// A made-up deck whose knobs stop counting at 0 and 20, as the real one's do: every click must arrive however far a knob is turned.
+    static void KnobCheck(Action<string, bool> check)
+    {
+        var level = new int[] { 19, 2, 20, 20, 0, 9 }; var shown = level.ToArray(); var got = new int[6]; var lowest = new int[6]; var steps = new List<int>(); int late = -1, delay = 0; Action? waiting = null;
+        void Take(int k, int v) { steps.Add(v - level[k]); if (delay == 0) level[k] = v; else { late = delay; waiting = () => level[k] = v; } }
+        var d = new ReportDecoder(e => { if (e is KnobTurned t) got[t.Knob] += t.Delta; }, Take); var r = new byte[58];
+        void Report(int touch, int push = 0) { Array.Clear(r); r[6] = (byte)push; r[7] = (byte)touch; for (int i = 0; i < 6; i++) r[8 + i] = (byte)shown[i]; byte sum = 0; foreach (var b in r.AsSpan(0, 57)) sum += b; r[57] = sum; d.Feed(r); }
+        void Click(int k, int by) { if (waiting is not null && --late <= 0) { waiting(); waiting = null; } int v = Math.Clamp(level[k] + by, 0, 20); if (v != level[k]) { level[k] = v; shown[k] = v | shown[k] & 0x60; } Report(1 << k); lowest[k] = Math.Min(lowest[k], v); }
+        lowest.AsSpan().Fill(99); Report(0); d.Levels(level.Select(x => (byte)x).ToArray()); for (int i = 0; i < 30; i++) { d.Rise(1000 + i * 250); if (i == 2) for (int n = 0; n < 40; n++) Click(1, -1); }
+        bool gentle = steps.All(x => x <= 3) && got[1] == -40; got[1] = 0; bool ready = level.All(x => x is > ReportDecoder.Low and < ReportDecoder.High); lowest.AsSpan().Fill(99);
+        for (int k = 0; k < 6; k++) { for (int i = 0; i < 60; i++) Click(k, -1); for (int i = 0; i < 90; i++) Click(k, 1); for (int i = 0; i < 33; i++) Click(k, i % 3 == 0 ? 1 : -1); }
+        check($"knobs: every click arrives ({string.Join(" ", got)}), the deck stays at {lowest.Min()} of 20 or more, starts gently", got.All(x => x == 60 - 60 + 90 - 60 - 11) && lowest.Min() >= ReportDecoder.Low && gentle && ready);
+        Array.Clear(got); shown[4] |= 0x40; Report(16, 16); bool pushed = got[4] == 0; for (int i = 0; i < 30; i++) Click(4, -1); check("knobs: a push is not a turn, and turning goes on after it", pushed && got[4] == -30);
+        Array.Clear(got); delay = 1; for (int i = 0; i < 40; i++) Click(5, -1); for (int i = 0; i < 40; i++) Click(5, 1); check($"knobs: a click just before the level is put back is not lost ({got[5]})", Math.Abs(got[5]) <= 1); // nets to nothing
+    }
+
     /// The graphics card and the processor must make the same picture out of ordinary and HDR frames.
     static unsafe void TonesCheck(Action<string, bool> check)
     {
@@ -292,7 +308,7 @@ static class Program
                 }
                 int broken = 0, off = 0; Parallel.For(0, 8, new ParallelOptions { MaxDegreeOfParallelism = 8 }, n => { try { using var s = SkiaSharp.SKSurface.Create(new SkiaSharp.SKImageInfo(40, 40)); var ink = new SkiaSharp.SKColor((byte)(n * 30), 90, 200); for (int i = 0; i < 1500; i++) { s.Canvas.Label("Ag", 0, 20, 8 + i % 300 * .1f, ink); s.Canvas.Clear(); s.Canvas.Box(new(0, 0, 40, 40), ink, 0); using var p = s.PeekPixels(); if (p.GetPixelColor(20, 20) != ink) Interlocked.Increment(ref off); } } catch { Interlocked.Increment(ref broken); } }); Log.Write($"APPTEST {(broken + off == 0 ? "PASS" : "FAIL")} eight threads draw at once: {broken} broken, {off} wrong colours");
                 void Check(string what, bool ok) => Log.Write($"APPTEST {(ok ? "PASS" : "FAIL")} {what}"); int no = 0; async Task Shot(string n) { await Task.Delay(250); Save($"{++no:00}-{n}"); } var g = Config.Current; (int X, int Y) At(int i) => (86 + i % 5 * 156, 126 + i / 5 * 138);
-                JpegCheck(Check); TonesCheck(Check);
+                JpegCheck(Check); TonesCheck(Check); KnobCheck(Check);
                 Check("addresses", PcVideo.YouTube("youtube.com/watch?v=abc&t=5") == "https://youtube.com/watch?v=abc&t=5" && PcVideo.YouTube("https://www.youtube.com/shorts/abc") is not null && PcVideo.YouTube("youtu.be/abc") is not null && PcVideo.YouTube("https://www.youtube.com/live/abc") is not null
                     && new[] { "youtube.com", "youtube.com/feed/subscriptions", "youtube.com.evil.test/watch?v=abc", "how to watch?v=1", "netflix.com/watch/1", "javascript:alert(1)", "file:///c:/watch?v=1", "" }.All(x => PcVideo.YouTube(x) is null));
                 {   // taking a video over: from every place, and what happens with each kind of video. Nothing is really opened.
