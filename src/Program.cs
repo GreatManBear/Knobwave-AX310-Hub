@@ -78,20 +78,20 @@ static class Program
         check($"150 small changes, at most {most} squares each, give the same file as starting over", same && most < 60); var kept = writer.Write(at, pix.RowBytes, 90); check("nothing changed, nothing written", writer.Changed == 0 && ReferenceEquals(kept, writer.Write(at, pix.RowBytes, 90)));
     }
 
-    /// A made-up deck whose knobs stop counting at 0 and 20, as the real one's do: every click must arrive however far a knob is turned.
+    /// A made-up deck that works like the real one: knobs stop at 0 and 20, a set level shows in the reports only from the next click, and setting it stalls the deck.
     static void KnobCheck(Action<string, bool> check)
     {
-        var level = new int[] { 19, 2, 20, 20, 0, 9 }; var shown = level.ToArray(); var got = new int[6]; var lowest = new int[6]; var steps = new List<int>(); int late = -1, delay = 0; Action? waiting = null;
-        void Take(int k, int v) { steps.Add(v - level[k]); if (delay == 0) level[k] = v; else { late = delay; waiting = () => level[k] = v; } }
-        var d = new ReportDecoder(e => { if (e is KnobTurned t) got[t.Knob] += t.Delta; }, Take); var r = new byte[58];
+        int[] level = [19, 2, 20, 20, 0, 7], shown = [19, 2, 20, 20, 0, 7], want = [-1, -1, -1, -1, -1, -1]; var turns = new List<KnobTurned>(); int orders = 0; long now = Environment.TickCount64 - 60000;
+        var d = new ReportDecoder(e => { if (e is KnobTurned t) turns.Add(t); }); var r = new byte[58];
         void Report(int touch, int push = 0) { Array.Clear(r); r[6] = (byte)push; r[7] = (byte)touch; for (int i = 0; i < 6; i++) r[8 + i] = (byte)shown[i]; byte sum = 0; foreach (var b in r.AsSpan(0, 57)) sum += b; r[57] = sum; d.Feed(r); }
-        void Click(int k, int by) { if (waiting is not null && --late <= 0) { waiting(); waiting = null; } int v = Math.Clamp(level[k] + by, 0, 20); if (v != level[k]) { level[k] = v; shown[k] = v | shown[k] & 0x60; } Report(1 << k); lowest[k] = Math.Min(lowest[k], v); }
-        lowest.AsSpan().Fill(99); Report(0); d.Levels(level.Select(x => (byte)x).ToArray()); for (int i = 0; i < 30; i++) { d.Rise(1000 + i * 250); if (i == 2) for (int n = 0; n < 40; n++) Click(1, -1); }
-        bool gentle = steps.All(x => x <= 3) && got[1] == -40; got[1] = 0; bool ready = level.All(x => x is > ReportDecoder.Low and < ReportDecoder.High); lowest.AsSpan().Fill(99);
-        for (int k = 0; k < 6; k++) { for (int i = 0; i < 60; i++) Click(k, -1); for (int i = 0; i < 90; i++) Click(k, 1); for (int i = 0; i < 33; i++) Click(k, i % 3 == 0 ? 1 : -1); }
-        check($"knobs: every click arrives ({string.Join(" ", got)}), the deck stays at {lowest.Min()} of 20 or more, starts gently", got.All(x => x == 60 - 60 + 90 - 60 - 11) && lowest.Min() >= ReportDecoder.Low && gentle && ready);
-        Array.Clear(got); shown[4] |= 0x40; Report(16, 16); bool pushed = got[4] == 0; for (int i = 0; i < 30; i++) Click(4, -1); check("knobs: a push is not a turn, and turning goes on after it", pushed && got[4] == -30);
-        Array.Clear(got); delay = 1; for (int i = 0; i < 40; i++) Click(5, -1); for (int i = 0; i < 40; i++) Click(5, 1); check($"knobs: a click just before the level is put back is not lost ({got[5]})", Math.Abs(got[5]) <= 1); // nets to nothing
+        void Click(int k, int by, bool said = true) { int v = Math.Clamp(level[k] + by, 0, 20); if (v != level[k]) { level[k] = v; shown[k] = v | shown[k] & 0x60; } if (said) Report(1 << k); }
+        void Pass(long ms) { for (long end = now + ms; now < end;) { now += 100; if (d.Due(want, now) is { } six) { orders++; for (int i = 0; i < 6; i++) level[i] = six[i]; } } }
+        Report(0); d.Holds([.. level.Select(x => (byte)x)]); Pass(3000); bool still = orders == 0; want = [10, 10, -1, 15, 20, 3]; Pass(3000); check("knobs: one order puts them where their volumes are", still && orders == 1 && level.SequenceEqual([10, 10, 20, 15, 20, 3]));
+        for (int i = 0; i < 25; i++) Click(4, -1); bool down = turns.Count == 20 && turns.All(t => t.Knob == 4 && t.Delta == -1) && KnobScale.Volume(turns[^1].Step) == 0; turns.Clear(); for (int i = 0; i < 12; i++) Click(4, 1, i % 3 == 2); Click(4, 1); Click(4, 5); Click(4, 5);
+        check("knobs: all the way down and up, also when clicks come in one go", down && turns.Sum(t => t.Delta) == 20 && turns.Zip(turns.Skip(1)).All(p => p.Second.Step > p.First.Step) && KnobScale.Volume(turns[^1].Step) == 1);
+        turns.Clear(); want[4] = 20; int before = orders; now = Environment.TickCount64; want[4] = 8; d.Due(want, now); Pass(300); bool waits = orders == before; Pass(3000); Click(4, 1); check("knobs: never set in the middle of a turn, then once", waits && orders == before + 1 && turns is [{ Step: 9, Delta: 1 }]);
+        turns.Clear(); shown[4] |= 0x40; Report(16, 16); bool pushed = turns.Count == 0; Click(4, -1); check("knobs: a push is not a turn", pushed && turns is [{ Step: 8, Delta: -1 }]);
+        check("knobs: every step is a volume of its own, and back", Enumerable.Range(0, 21).All(i => KnobScale.Step(KnobScale.Volume(i)) == i) && KnobScale.Step(.62f) == 15 && KnobScale.Step(1) == 20 && KnobScale.Step(.03f) is 2 or 3);
     }
 
     /// The graphics card and the processor must make the same picture out of ordinary and HDR frames.
@@ -399,7 +399,7 @@ static class Program
                 Channel C(string key, string name, uint colour, bool on = true, bool here = true) => new(key, name, null, new SkiaSharp.SKColor(colour), .6f, false, 0, on) { Here = here }; Config.Current.KnobApps = [.. mine]; engine.Post(() => engine.Go(0));
                 void Stage(int stay, params Channel[] apps) => engine.Audio.Pretend(new AudioState(C("mic", "Mic", 0xFFE86A6A), C("master", "Master", 0xFFF2EEE6), apps, [], []) { Fixed = stay });
                 Channel chrome1 = C("chrome", "Google Chrome", 0xFF6AE88A), discord = C("discord", "Discord", 0xFF7A8AF0, false, false); Stage(2, chrome1, discord, C("game", "Some Game", 0xFFE8C46A), C("spotify", "Spotify", 0xFF5AD87A), C("vlc", "VLC", 0xFFE89A4A), C("zoom", "Zoom", 0xFF5A9AE8));
-                string On(int knob) => engine.ChannelFor(knob - 1)?.Key ?? "-"; string All() => string.Join(" ", Enumerable.Range(1, 6).Select(On)); await Task.Delay(500); Save("1-mixer"); Check("knobs: " + All(), All() == "mic master chrome - game spotify");
+                string On(int knob) => engine.ChannelFor(knob - 1)?.Key ?? "-"; string All() => string.Join(" ", Enumerable.Range(1, 6).Select(On)); await Task.Delay(500); Save("1-mixer"); Check("knobs: " + All(), All() == "mic master chrome - game spotify"); Check("they stand where the volumes are: " + string.Join(" ", d.Knobs), d.Knobs.SequenceEqual([15, 15, 15, -1, 15, 15]));
                 for (int i = 0; i <= 8; i++) { d.Raise(new TouchEvent(i == 0 ? TouchPhase.Down : TouchPhase.Move, 740 - i * 18, 300)); await Task.Delay(25); } d.Raise(new TouchEvent(TouchPhase.Up, 596, 300)); await Task.Delay(600); Save("2-scrolled"); Check("pinned ones stay while the rest slides: " + All(), All().StartsWith("mic master chrome - ") && All() != "mic master chrome - game spotify");
                 engine.Post(() => engine.Go(2)); await Task.Delay(400); Check("back on their knobs on another page: " + All(), All() == "mic master chrome - game spotify"); d.Raise(new KnobTurned(3, 1)); await Task.Delay(300); Save("3-waiting"); engine.Post(() => engine.Go(0)); await Task.Delay(300);
                 await Tap(734, 90); await Task.Delay(300); Save("4-pin"); await Tap(720, 240); await Task.Delay(300); Check("pinned from the deck", string.Join(",", Config.Current.KnobApps) == "chrome,discord,game,spotify"); Save("5-pinned");

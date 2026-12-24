@@ -22,6 +22,8 @@ abstract class Page(Engine e)
     public virtual bool Reselect() => false;
     /// A knob was turned. True if the page used it instead of the volume.
     public virtual bool Knob(int knob, int delta) => false;
+    /// The page uses the knobs for something without an end.
+    public virtual bool Turns => false;
 }
 
 /// Runs the pages. The UI thread sleeps until something signals it, draws only when something changed, and hands
@@ -170,7 +172,7 @@ sealed class Engine : IDisposable
 
     void Handle(DeckEvent e)
     {
-        if (e is DeckSoundRead) { dirty = true; return; } if (cleanUntil > 0 && e is not DeckConnected) return;
+        if (e is DeckSoundRead) { dirty = true; return; } if (e is RingsPainted) { for (int i = 0; i < 6; i++) show.Turned(i, Now); Lights(); return; } if (cleanUntil > 0 && e is not DeckConnected) return;
         if (!lifted && e is TouchEvent f) { if (f.Phase != TouchPhase.Down) return; lifted = true; } // the cloth is still on it
         if (e is not DeckConnected) lastUse = Now;
         if (page == clock && clock.Locked && e is not (DeckConnected or KnobTurned or KnobPushed)) return;
@@ -187,7 +189,7 @@ sealed class Engine : IDisposable
                 heldButton = 2; heldSince = Now; int at = Array.IndexOf(pages, page); if (at < 2) Go(2); else if (!page.Reselect()) Go(at == pages.Length - 1 ? 2 : at + 1); dirty = true; break;
             case ButtonPressed b: heldButton = b.Button; heldSince = Now; if (page == pages[b.Button]) page.Reselect(); else Go(b.Button); dirty = true; break;
             case KnobTurned k when page.Knob(k.Knob, k.Delta): Lights(); dirty = true; break;
-            case KnobTurned k when ChannelFor(k.Knob) is { } ch: turned[k.Knob] = Now; Audio.Change(ch.Key, k.Delta * Config.Current.VolumeStepPercent / 100f); VolumeToast(ch.Key); Lights(); break;
+            case KnobTurned k when ChannelFor(k.Knob) is { } ch: turned[k.Knob] = Now; if (k.Step >= 0) Audio.Set(ch.Key, KnobScale.Volume(k.Step), k.Delta > 0); else Audio.Change(ch.Key, k.Delta * Config.Current.VolumeStepPercent / 100f); VolumeToast(ch.Key); Lights(); break;
             case KnobTurned or KnobPushed when page != mixer && Waiting(e) is { } name: Toast(name + " isn't playing"); break;
             case KnobPushed k when ChannelFor(k.Knob) is { } ch: turned[k.Knob] = Now; Audio.ToggleMute(ch.Key); VolumeToast(ch.Key); Lights(); break;
             case TouchEvent t:
@@ -275,7 +277,7 @@ sealed class Engine : IDisposable
     /// Things that happen without anyone touching the page.
     void Background()
     {
-        if (cleanUntil > 0) { lastUse = Now; if (Now >= cleanUntil) Cleaned(); } Announce(); Dim();
+        if (cleanUntil > 0) { lastUse = Now; if (Now >= cleanUntil) Cleaned(); } Announce(); Dim(); Place();
         if (TimerEnds > 0 && Now >= TimerEnds) { TimerEnds = -1; flashUntil = Now + 8; Toast("Time is up"); System.Media.SystemSounds.Exclamation.Play(); lastUse = Now; Lights(); }
         if (flashUntil > 0 && Now > flashUntil) { flashUntil = -1; Lights(); }
         if (show.Animated && (Now - shownAt >= show.Every - .001 || Now - turned.Max() < DialTime && Dials() is { } d && dials is not null && !d.SequenceEqual(dials))) Lights();
@@ -324,9 +326,10 @@ sealed class Engine : IDisposable
     public SKRect OfferAt => offerAt; public nint TestWindow => Web.CaptureHandle;
     public static Func<PcVideo, IReadOnlyList<PcWindow>, Task<Found?>> Finder = (pc, windows) => pc.Find(windows);
 
-    /// When each knob was last turned: its ring shows the volume until it has been left alone for a moment.
+    /// When each knob was last turned: its ring shows the volume until it has been left alone for a moment. Not while the rings carry a moving
+    /// pattern: taking one ring out and back in means laying the whole pattern anew, which upsets all the others. The screen shows the volume anyway.
     readonly double[] turned = [-9, -9, -9, -9, -9, -9]; Dial?[]? dials; const double DialTime = 1.8;
-    Dial?[]? Dials() { if (turned.Max() < Now - DialTime) return null; var d = new Dial?[6]; for (int i = 0; i < 6; i++) if (Now - turned[i] < DialTime && ChannelFor(i) is { } ch) d[i] = new(ch.Volume, ch.Muted, i < 2 ? Themes.Current.Led : ch.Colour); return d; }
+    Dial?[]? Dials() { if (turned.Max() < Now - DialTime || Config.Current.RingLights is "Snake" or "Wave") return null; var d = new Dial?[6]; for (int i = 0; i < 6; i++) if (Now - turned[i] < DialTime && ChannelFor(i) is { } ch) d[i] = new(ch.Volume, ch.Muted, i < 2 ? Themes.Current.Led : ch.Colour); return d; }
     /// Buttons, rings and strip, as chosen on the Lights page.
     public void Lights()
     {
@@ -341,6 +344,8 @@ sealed class Engine : IDisposable
         var s = Audio.State; if (knob == 0) return s.Mic; if (knob == 1) return s.Master;
         int i = mixer.At(knob - 2); return i < s.Apps.Count && s.Apps[i].Here ? s.Apps[i] : null;
     }
+    /// Each knob stands where the volume it controls is, also after that was changed elsewhere.
+    void Place() { var at = new int[6]; for (int i = 0; i < 6; i++) at[i] = page.Turns ? 10 : ChannelFor(i) is { } c ? KnobScale.Step(c.Volume) : -1; if (!at.AsSpan().SequenceEqual(Deck.Knobs)) Deck.Knobs = at; }
     /// The pinned app a knob waits for.
     string? Waiting(DeckEvent e) { int k = (e is KnobTurned t ? t.Knob : ((KnobPushed)e).Knob) - 2; if (k < 0) return null; int i = mixer.At(k); return i < Audio.State.Apps.Count && Audio.State.Apps[i] is { Here: false, Key: not "" } a ? a.Name : null; }
     public void PinApp(string key, int slot) { Config.Current.KnobApps = KnobPlan.Move(Config.Current.KnobApps, key, slot); Config.Save(); Audio.Rescan(); dirty = true; }

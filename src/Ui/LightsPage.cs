@@ -106,6 +106,7 @@ sealed class TuningPage(Engine e) : Page(e)
         c.Label("Knobs 1 and 2: turn until the break in the bars stands still", 400, 96, 18, Draw.Text, false, SKTextAlign.Center); c.Label("Knob 3: then move the break off the edge", 400, 122, 18, Draw.Text, false, SKTextAlign.Center); c.Label("Knob 1 is coarse, knob 2 is fine", 400, 150, 16, Draw.Dim, false, SKTextAlign.Center);
         string[] b = ["Keep", "Cancel", "Usual 30", "Calm 20"]; for (int i = 0; i < 4; i++) { var r = Button(i); c.Box(r, i == 0 ? Draw.Accent : Draw.Raised); c.Label(b[i], r.MidX, r.MidY + 7, 19, i == 0 ? Draw.OnAccent : Draw.Text, true, SKTextAlign.Center); }
     }
+    public override bool Turns => true;
     public override bool Knob(int knob, int delta)
     {
         if (knob > 2) return false; if (knob == 2) { E.Nudge(delta * .0008); return true; }

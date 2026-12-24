@@ -64,6 +64,17 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
         }
     });
 
+    /// Sets a volume; louder also ends a mute.
+    public void Set(string key, float volume, bool louder) => Post(() =>
+    {
+        if (EndpointVolume(key) is { } ep) { ep.MasterVolumeLevelScalar = volume; if (louder && ep.Mute) ep.Mute = false; }
+        else if (apps.TryGetValue(key, out var a))
+        {
+            a.LastActive = Environment.TickCount64; a.Volume = volume; if (louder) a.Muted = false;
+            foreach (var s in a.Sessions) Try(() => { s.SimpleAudioVolume.Volume = volume; if (louder && s.SimpleAudioVolume.Mute) s.SimpleAudioVolume.Mute = false; });
+        }
+    });
+
     public void ToggleMute(string key) => Post(() =>
     {
         if (EndpointVolume(key) is { } ep) ep.Mute = !ep.Mute;

@@ -23,10 +23,20 @@ static class Protocol
     public static byte[] Get(byte address, byte length) => Command(0x81, 0x10, address, length);
     /// Headphone socket, line-out socket, microphone gain.
     public static byte LevelAddress(DeckLevel l) => l switch { DeckLevel.Headphones => 0x3C, DeckLevel.LineOut => 0x3D, _ => 0x1F };
-    /// The deck's own volume for each knob's track, 0 to 20. A knob moves it by itself and says nothing more once it is at an end.
-    public static byte[] KnobLevel(int knob, int level) => Set((byte)(0x27 + knob), (byte)Math.Clamp(level, 0, 20));
-    /// The microphone's is kept in a second place too.
-    public static byte[] MicLevel(int level) => Set(0x35, (byte)Math.Clamp(level, 0, 20));
+    // The deck mixes its six tracks twice: once for the headphones, and once for a recording. The knobs turn the tracks' volumes, 0 to 20, in one of
+    // the two by themselves. Here they get the second, which nobody listens to, so turning a knob does not change what the PC plays.
+    public const byte Heard = 0x27, Spare = 0x2E, RingMode = 0x1E;
+    public static byte[] KnobLevels(byte[] six) => Set(Spare, [.. six.Select(x => Math.Min(x, (byte)20)), 0]);
+    /// The volumes of System, Game and Chat, the three the PC plays through, in what the headphones hear.
+    public static byte[] PcLevels(byte system, byte game, byte chat) => Set(Heard + 3, system, game, chat);
+    /// Which of the two the knobs turn. On its own, the deck has them turn both.
+    public static byte[] KnobsOnSpare(bool on) => Set(0x21, (byte)(on ? 0x01 : 0x80));
+    /// The upper half tells the deck to copy the microphone's volume from one mix to the other, which would move knob 1.
+    public const byte MicRoute = 0x22; public static byte[] MicOnItsOwn(byte now) => Set(MicRoute, (byte)(now & 0x0F));
+    /// The line-out socket plays the same as the headphones.
+    public static byte[] LineOutHeard => Set(0x14, 0);
+    /// Whether the deck draws a knob's volume on its ring by itself (bits 1 and 2).
+    public static byte[] DrawRings(byte now, bool on) => Set(RingMode, (byte)(on ? now | 0x04 : now & ~0x06));
     static byte[] Identity => Command(0x81, 0x01, 0, 0);
     static byte[] Serial => Command(0x81, 0xA0, 0, 1);
     static byte[] Commit { get { var b = new byte[65]; b[1] = 0xFE; b[3] = 5; b[4] = 0xB2; b[5] = 0xB7; return b; } }
@@ -106,34 +116,45 @@ static class Protocol
 public enum TouchPhase { Down, Move, Up }
 public abstract record DeckEvent;
 public record TouchEvent(TouchPhase Phase, int X, int Y) : DeckEvent;
-public record KnobTurned(int Knob, int Delta) : DeckEvent;
+/// Step is where the knob stands now, 0 to 20, or -1 where only the change is known.
+public record KnobTurned(int Knob, int Delta, int Step = -1) : DeckEvent;
 public record KnobPushed(int Knob) : DeckEvent;
 /// 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right
 public record ButtonPressed(int Button) : DeckEvent;
 public record ButtonReleased(int Button) : DeckEvent;
 public record DeckConnected : DeckEvent;
 public record DeckSoundRead : DeckEvent;
+/// The deck painted over all rings by itself.
+public record RingsPainted : DeckEvent;
+
+/// The 20 steps of a knob as volumes: small ones where it is quiet, larger ones where it is loud.
+public static class KnobScale
+{
+    static readonly int[] percent = [0, 1, 2, 4, 6, 9, 12, 16, 20, 25, 30, 36, 42, 48, 55, 62, 69, 76, 84, 92, 100];
+    public static float Volume(int step) => percent[Math.Clamp(step, 0, 20)] / 100f;
+    public static int Step(float volume) { int best = 0; for (int i = 1; i <= 20; i++) if (Math.Abs(percent[i] - volume * 100) < Math.Abs(percent[best] - volume * 100)) best = i; return best; }
+}
 
 /// Turns raw 58-byte input reports into events.
-public sealed class ReportDecoder(Action<DeckEvent> emit, Action<int, int>? setLevel = null)
+public sealed class ReportDecoder(Action<DeckEvent> emit)
 {
-    // What a knob reports is the deck's own volume for its track, 0 to 20, and at either end it reports nothing more. So that volume is put back near the
-    // top every few clicks: the knob never gets to an end, and what the deck plays stays as loud as it was. A report keeps the old number until the
-    // next click, which counts from the new one.
-    public const int Home = 18, Low = 15, High = 20; readonly int[] put = [-1, -1, -1, -1, -1, -1], rising = [-1, -1, -1, -1, -1, -1]; long rose;
-    void Put(int i, int level) { if (setLevel is null) return; put[i] = level; setLevel(i, level); }
-    /// The levels as the deck holds them after connecting. Low ones come up a step at a time, so nothing is suddenly loud.
-    public void Levels(ReadOnlySpan<byte> now) { for (int i = 0; i < 6; i++) { int v = now[i] & 31; put[i] = v; if (v >= High) Put(i, Home); else if (v <= Low) rising[i] = v; } }
-    public void Rise(long now)
+    // What a knob reports is a volume inside the deck, 0 to 20: past either end it says nothing. So that volume stands for the one the knob controls, and
+    // is only set (Want) while no knob is in use: the deck stalls for a third of a second then, and clicks in that time all come at once
+    // (measured 2026-12-24). After setting it, a report keeps the old number until the next click.
+    readonly int[] level = [-1, -1, -1, -1, -1, -1]; long used, set, since; int[] wanted = [-1, -1, -1, -1, -1, -1];
+    /// What the deck holds, as read from it.
+    public void Holds(ReadOnlySpan<byte> now) { for (int i = 0; i < 6; i++) level[i] = now[i] & 31; }
+    /// The six levels to give the deck now so that each knob stands where its volume is (-1: any), or null when there is nothing to do or it is not the time.
+    public byte[]? Due(int[] want, long now)
     {
-        if (now - rose < 200) return; rose = now;
-        for (int i = 0; i < 6; i++) if (rising[i] >= 0) { Put(i, ++rising[i]); if (rising[i] >= Home) rising[i] = -1; }
+        if (!want.AsSpan().SequenceEqual(wanted)) { wanted = [.. want]; since = now; }
+        if (level[0] < 0 || now - used < 700 || now - since < 400 || now - set < 1500) return null; bool any = false; for (int i = 0; i < 6; i++) any |= wanted[i] >= 0 && wanted[i] != level[i]; if (!any) return null;
+        set = now; for (int i = 0; i < 6; i++) if (wanted[i] >= 0) level[i] = wanted[i]; return [.. level.Select(x => (byte)x)];
     }
-
     static readonly byte[] ButtonBit = [0x08, 0x04, 0x02, 0x01];
     bool seeded, touching; int tx, ty; byte buttons, push; readonly byte[] knobs = new byte[6]; long lastTouch;
 
-    public void Reset() { Release(); seeded = false; buttons = push = 0; put.AsSpan().Fill(-1); rising.AsSpan().Fill(-1); }
+    public void Reset() { Release(); seeded = false; buttons = push = 0; level.AsSpan().Fill(-1); used = set = 0; }
 
     void Release() { if (touching) { touching = false; emit(new TouchEvent(TouchPhase.Up, tx, ty)); } }
 
@@ -163,14 +184,11 @@ public sealed class ReportDecoder(Action<DeckEvent> emit, Action<int, int>? setL
         if (!seeded) { seeded = true; push = r[6]; r.Slice(8, 6).CopyTo(knobs); return; }
         for (int i = 0; i < 6; i++)
         {
+            if ((r[7] & 1 << i) != 0) used = Environment.TickCount64;
             if ((r[6] & ~push & 1 << i) != 0) emit(new KnobPushed(i));
             // The bits above the level change on pushes. A change without a finger on the knob is not a turn.
-            int v = r[8 + i] & 31, was = knobs[i] & 31, d = v - was; knobs[i] = r[8 + i]; if (d == 0) continue;
-            if (put[i] >= 0 && Math.Abs(v - put[i]) <= Math.Abs(d)) d = v - put[i]; put[i] = -1; // or it was turned just before the level was put back
-            if (v > Low) rising[i] = -1;
-            if (rising[i] >= 0) { rising[i] = v; if (v <= 2) Put(i, rising[i] = 5); } // still on its way up
-            else if (v is <= Low or >= High) Put(i, Home);
-            if (d != 0 && (r[7] & 1 << i) != 0) emit(new KnobTurned(i, d));
+            int v = r[8 + i] & 31, was = level[i] < 0 ? knobs[i] & 31 : level[i]; if (v == (knobs[i] & 31)) { knobs[i] = r[8 + i]; continue; }
+            knobs[i] = r[8 + i]; level[i] = v; if (v != was && (r[7] & 1 << i) != 0) emit(new KnobTurned(i, v - was, v));
         }
         push = r[6];
     }
