@@ -14,6 +14,8 @@ public interface IDeck : IDisposable
     /// It is given what the deck then holds in that register, or null if the deck never took the order.
     Func<byte[]?, byte[]?>? NextLight { get => null; set { } }
     void Relight() { }
+    /// Where each of the six knobs should stand, 0 to 20; -1 is any place.
+    int[] Knobs { get => []; set { } }
     /// Leaves this picture up, dimmed and with the lights off, and ignores everything else until Unrest.
     void Rest(byte[] jpeg) { }
     void Unrest() { }
@@ -80,7 +82,7 @@ public sealed class UsbDeck : IDeck
         Wake(s);
         decoder.Reset();
         lock (write) { stream = s; Connected = true; }
-        SetStatus("Connected");
+        SetStatus("Connected"); TakeKnobs();
         Event?.Invoke(new DeckConnected());
         var buf = new byte[65]; var silence = Stopwatch.StartNew(); var vendorCheck = Stopwatch.StartNew(); int rewakes = 0;
         while (!stop)
@@ -92,7 +94,7 @@ public sealed class UsbDeck : IDeck
                 if (n >= 59) decoder.Feed(buf.AsSpan(1, 58));
             }
             catch (TimeoutException) { }
-            decoder.Tick(); if (wantSound) AskSound(s);
+            decoder.Tick(); if (!resting) { PlaceKnobs(); Raise(); } if (wantSound) AskSound(s);
             if (vendorCheck.ElapsedMilliseconds > 5000) { vendorCheck.Restart(); if (VendorAppRunning) return; }
             // An awake deck reports ~10x/s even when idle. Silence means it fell asleep (e.g. PC resumed).
             if (silence.ElapsedMilliseconds > 5000)
@@ -102,6 +104,27 @@ public sealed class UsbDeck : IDeck
                 Wake(s); silence.Restart(); Event?.Invoke(new DeckConnected());
             }
         }
+    }
+
+    /// Where each knob should stand, 0 to 20, or -1.
+    public int[] Knobs { get; set; } = [-1, -1, -1, -1, -1, -1];
+    void PlaceKnobs() { if (decoder.Due(Knobs, Environment.TickCount64) is not { } six) return; lock (write) { if (stream is null) return; stream.SetFeature(Protocol.KnobLevels(six)); } Log.Write("knobs placed: " + string.Join(' ', six)); Event?.Invoke(new RingsPainted()); }
+
+    // PC sound turned down inside the deck by a knob comes back a step at a time, so nothing is suddenly loud.
+    byte[]? raise; long raised;
+    void Raise()
+    {
+        if (raise is not { } v || Environment.TickCount64 - raised < 150) return; raised = Environment.TickCount64; for (int i = 0; i < 3; i++) if (v[i] < 20) v[i]++;
+        lock (write) { if (stream is null) return; stream.SetFeature(Protocol.PcLevels(v[0], v[1], v[2])); } if (v.All(x => x >= 20)) raise = null; Event?.Invoke(new RingsPainted());
+    }
+    /// Gives the knobs a mix of their own.
+    void TakeKnobs()
+    {
+        void Tell(byte[] f) { lock (write) stream?.SetFeature(f); Thread.Sleep(40); }
+        byte[]? Ask(byte a, byte n) { for (int i = 0; i < 6; i++) if (Read(a, n) is { } r) return r; return null; }
+        if (Ask(Protocol.RingMode, 1) is { } mode) Tell(Protocol.DrawRings(mode[0])); Tell(Protocol.KnobsOnSpare(true)); if (Ask(Protocol.MicRoute, 1) is { } route && route[0] > 15) Tell(Protocol.MicOnItsOwn(route[0])); Tell(Protocol.LineOutHeard);
+        raise = Ask(Protocol.Heard, 6) is { } h && h.AsSpan(3, 3).IndexOfAnyExceptInRange((byte)20, (byte)20) >= 0 ? [.. h[3..6].Select(x => (byte)Math.Min(x & 31, 20))] : null;
+        if (Ask(Protocol.Spare, 6) is { } spare) decoder.Holds(spare); else Log.Write("knobs: the deck did not say where they stand");
     }
 
     void Wake(HidStream s)
@@ -199,6 +222,7 @@ public sealed class UsbDeck : IDeck
     public void Dispose()
     {
         stop = true; DeviceList.Local.Changed -= Arrived; arrived.Set(); queued.Set();
+        try { lock (write) stream?.SetFeature(Protocol.KnobsOnSpare(false)); } catch { }
         if (!KeepPicture) try { lock (write) stream?.SetFeature(Protocol.Display(0xFF)); } catch { }
         thread.Join(1500);
     }
@@ -238,7 +262,7 @@ public sealed class ShotDeck : IDeck
     public event Action<DeckEvent>? Event;
     public bool Connected => true;
     public string Status => "Screenshots";
-    public volatile byte[]? Last; public int Frames; public DeckSound? Sound { get; private set; } = new(17, 17, 30); public void SetSound(DeckLevel l, int v) => Sound = Sound!.With(l, v);
+    public volatile byte[]? Last; public int Frames; public int[] Knobs { get; set; } = []; public DeckSound? Sound { get; private set; } = new(17, 17, 30); public void SetSound(DeckLevel l, int v) => Sound = Sound!.With(l, v);
     public void Raise(DeckEvent e) => Event?.Invoke(e);
     public void SendFrame(byte[] jpeg) { Last = jpeg; Interlocked.Increment(ref Frames); }
     public volatile int Level; public void Send(byte[] feature) { if (feature[1] == 1 && feature[2] == 0x0A) Level = feature[3]; }

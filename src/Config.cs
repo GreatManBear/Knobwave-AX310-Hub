@@ -70,12 +70,13 @@ public sealed class Config
     /// Minutes without a touch on the deck until the screen saver (time, weather, markets, headlines), whatever the PC does. It also comes with the
     /// dimming below, and never over a video on the deck. 0 = no screen saver.
     public int IdleClockMinutes { get; set; } = 1;
-    /// Dims screen and lights when neither the PC nor the deck was used for a while, and switches them off with the PC's screens
-    /// or on LumaGuard's Good night. A video on the PC or the deck counts as use.
+    /// Switches the deck off with the PC's screens or on LumaGuard's Good night.
     public bool RestWhenAway { get; set; } = true;
-    /// Minutes, 0 = never dim. And how far.
-    public int DimAfterMinutes { get; set; } = 5;
+    /// Dims after this many minutes without use, 0 = never. A video on the PC or the deck counts as use. And how far.
+    public double DimAfterMinutes { get; set; } = 5;
     public int DimToPercent { get; set; } = 30;
+    /// Dim the screen even while the PC is in use: only touching the deck counts. The lights stay as they are until nobody is there.
+    public bool DimWhileInUse { get; set; }
     public string WhenOff { get; set; } = "picture"; // or "dark"
     /// What the four buttons do. Empty press = the usual page (or play / pause). Any action of a tile works here.
     public string PressMixerButton { get; set; } = "";
@@ -150,7 +151,7 @@ public sealed class Config
             c.LightSpeed = Math.Clamp(c.LightSpeed, 1, 10); c.LightBrightness = Math.Clamp(c.LightBrightness, 10, 100);
             c.JpegQuality = Math.Clamp(c.JpegQuality, 40, 95);
             c.VolumeStepPercent = Math.Clamp(c.VolumeStepPercent, 1, 20);
-            c.ScreenBrightness = Math.Clamp(c.ScreenBrightness, 25, 100); c.DimAfterMinutes = Math.Clamp(c.DimAfterMinutes, 0, 600); c.DimToPercent = Math.Clamp(c.DimToPercent, 5, 100);
+            c.ScreenBrightness = Math.Clamp(c.ScreenBrightness, 25, 100); if (!c.RestWhenAway && !text.Contains("dimWhileInUse", StringComparison.OrdinalIgnoreCase)) c.DimAfterMinutes = 0; /* it used to switch off both */ c.DimAfterMinutes = Math.Clamp(c.DimAfterMinutes, 0, 600); c.DimToPercent = Math.Clamp(c.DimToPercent, 5, 100);
             c.QuoteRefreshSeconds = Math.Max(20, c.QuoteRefreshSeconds);
             c.NewsRefreshMinutes = Math.Max(2, c.NewsRefreshMinutes);
             // Settings added by an update get written out so they are there to edit.

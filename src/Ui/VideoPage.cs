@@ -7,20 +7,20 @@ namespace Knobwave.Ui;
 sealed class VideoPage(Engine e) : Page(e)
 {
     public override string Name => "Video";
-    enum Mode { Pick, Search, Web, Mirror }
+    enum Mode { Pick, Search, Web, Mirror, Tab }
     Mode mode = Mode.Pick; WindowCapture? capture; int seen; bool overlay, fill, typing; double overlayAt, retryAt; nint target; string message = "", query = "", watching = "";
     List<PcWindow> windows = []; int scroll, scrollFrom; double listAt; readonly Keyboard keys = new();
     int downX, downY; double downAt, lastTap = -1, seekTo = -1; bool consumed, onKeys; int tapX;
     static readonly SKRect Bar = new(24, 350, 776, 358);
 
-    public override bool FullScreen => mode is Mode.Web or Mode.Mirror;
-    bool Player => mode == Mode.Web && E.Web.State is { Filled: true };
-    public override void Enter() { listAt = 0; retryAt = 0; E.Web.Wake(); moved = true; }
-    public override void Leave() { StopCapture(); overlay = false; if (Shared) { E.Web.Call("pause()"); E.Web.Sleep(); } else if (E.Web.State is not { HasVideo: true, Paused: false }) E.Web.Sleep(unlessHeard: true); } // what plays goes on, anything else rests
+    public override bool FullScreen => mode is Mode.Web or Mode.Mirror or Mode.Tab;
+    PlayerState? State => mode == Mode.Tab ? tab!.State : E.Web.State; bool Player => mode == Mode.Tab ? tab!.State is not null : mode == Mode.Web && E.Web.State is { Filled: true };
+    public override void Enter() { listAt = 0; retryAt = 0; if (tab is not null) { seen = 0; asked = Engine.Now; tab.Start(); return; } E.Web.Wake(); moved = true; }
+    public override void Leave() { StopCapture(); overlay = false; if (tab is not null) { tab.Stop(); return; } if (Shared) { E.Web.Call("pause()"); E.Web.Sleep(); } else if (E.Web.State is not { HasVideo: true, Paused: false }) E.Web.Sleep(unlessHeard: true); } // what plays goes on, anything else rests
     void StopCapture() { capture?.Dispose(); capture = null; seen = 0; }
 
     // New frames, player events and Chrome all wake the engine; only these need a timer.
-    public override int WaitMs => mode == Mode.Pick ? 2500 : capture is null && FullScreen ? 300 : overlay || Shared && (unlike > 0 || Engine.Now < holdUntil) ? 250 : 60000;
+    public override int WaitMs => mode == Mode.Pick ? 2500 : mode == Mode.Tab ? overlay || seen == 0 ? 250 : 60000 : capture is null && FullScreen ? 300 : overlay || Shared && (unlike > 0 || Engine.Now < holdUntil) ? 250 : 60000;
 
     public void Play(string url, double time, double? volume = null) { Part(); url = WebPlayer.Normalise(url, time); if (volume is { } v) E.Web.Open(url, v); else E.Web.Open(url); StartWeb(); overlay = false; }
 
@@ -33,10 +33,25 @@ sealed class VideoPage(Engine e) : Page(e)
         Part(); pc = player; pc.Changed += Moved; id = WebPlayer.Id(url); title = pc.Title; loud = volume; Shared = moved = true; unlike = holdUntil = 0;
         E.Web.OpenQuiet(WebPlayer.Normalise(url, time)); StartWeb(); overlay = false;
     }
+    // The picture of the PC's own tab. It is that player, so there is nothing to keep in step.
+    TabVideo? tab; double asked, none;
+    public void ShowTab(TabVideo t)
+    {
+        if (mode == Mode.Tab && tab == t) return; Part(); StopCapture(); E.Web.Call("pause()"); E.Web.Sleep(); pc = tab = t; t.Changed += Moved; t.Framed += E.Wake; Shared = true; mode = Mode.Tab; seen = 0; none = 0; asked = Engine.Now; overlay = typing = false; t.Start(); Log.Write("video: the picture of the PC's tab"); E.Redraw();
+    }
+    public override byte[]? Picture => mode == Mode.Tab && !overlay ? tab!.Frame : null;
+    bool TickTab()
+    {
+        var t = tab!; if (t.Gone) { CloseHere(); E.Toast("The video on your PC was closed"); return true; }
+        if (t.State is { HasVideo: false }) { if (none == 0) none = Engine.Now; if (Engine.Now - none > 3) { CloseHere(); E.Toast("The video on your PC was closed"); return true; } } else none = 0; // names and pages change in steps
+        if (t.Failed is not null || seen == 0 && t.Frame is null && t.Playing && Engine.Now - asked > 4) { if (t.Failed is null) Log.Write("tab picture: " + (t.Failed = "none came")); Part(); ToPicker(); E.Instead(t); return true; }
+        bool changed = moved && overlay; moved = false; if (overlay) { changed = true; if (Engine.Now - overlayAt > 5 && t.Playing) overlay = false; }
+        if (t.Frame is not null && t.FrameId != seen) { seen = t.FrameId; changed = true; } return changed;
+    }
     void Moved() { moved = true; E.Wake(); }
-    void Part() { if (pc is null) return; pc.Changed -= Moved; pc.Dispose(); pc = null; Shared = false; }
+    void Part() { if (pc is null) return; pc.Changed -= Moved; if (tab is not null) tab.Framed -= E.Wake; pc.Dispose(); pc = tab = null; Shared = false; }
     /// Ends the video here, not on the PC.
-    void CloseHere(bool leave = true) { Part(); E.Web.Open("about:blank"); ToPicker(); if (leave) E.Done(); }
+    void CloseHere(bool leave = true) { bool web = tab is null; Part(); if (web) E.Web.Open("about:blank"); ToPicker(); if (leave) E.Done(); }
     void Follow(PlayerState? s)
     {
         if (pc!.Gone) { CloseHere(); E.Toast("The video on your PC was closed"); return; }
@@ -53,18 +68,18 @@ sealed class VideoPage(Engine e) : Page(e)
     void OnlyHere() { if (!Shared) return; Shared = false; bool plays = pc!.Playing; _ = pc.Pause(); E.Web.Call($"follow(null, {(plays ? "true" : "false")}, 1)"); E.Web.Sound(loud); overlay = false; E.Toast("Only here now"); }
     void Jump(double t)
     {
-        E.Web.Seek(t); if (!Shared) return; holdUntil = Engine.Now + 1.2; moved = true;
+        if (tab is not null) { _ = tab.Seek(t); return; } E.Web.Seek(t); if (!Shared) return; holdUntil = Engine.Now + 1.2; moved = true;
         _ = pc!.Seek(t).ContinueWith(r => { if (r.Status != TaskStatus.RanToCompletion || !r.Result) E.Post(() => E.Toast("Your browser does not let the deck jump", 3)); });
     }
-    void Skip(int by) { if (Shared) Jump(Math.Max(0, (E.Web.State?.Position ?? 0) + by)); else E.Web.Call($"skip({by})"); }
-    void Toggle() { E.Web.Call("toggle()"); if (!Shared) return; holdUntil = Engine.Now + .8; moved = true; _ = pc!.Playing ? pc.Pause() : pc.Play(); }
+    void Skip(int by) { if (Shared) Jump(Math.Max(0, (State?.Position ?? 0) + by)); else E.Web.Call($"skip({by})"); }
+    void Toggle() { if (tab is not null) { _ = tab.Playing ? tab.Pause() : tab.Play(); return; } E.Web.Call("toggle()"); if (!Shared) return; holdUntil = Engine.Now + .8; moved = true; _ = pc!.Playing ? pc.Pause() : pc.Play(); }
     public void OpenCopied() => E.Web.CopiedLink(u => E.Post(() => { if (u is null) E.Toast("Copy a link on your PC first"); else Play(u, 0); }));
     public void ShowWindow(nint h) { StopCapture(); target = h; mode = Mode.Mirror; message = ""; retryAt = 0; Show(true); }
     void StartWeb() { if (mode == Mode.Mirror) StopCapture(); mode = Mode.Web; retryAt = 0; message = ""; typing = false; E.Redraw(); }
 
     public override bool Tick()
     {
-        bool changed = false;
+        if (mode == Mode.Tab) return TickTab(); bool changed = false;
         if (mode is Mode.Pick or Mode.Search)
         {
             string now = E.Offer ?? ""; if (now != watching) { watching = now; changed = true; }
@@ -97,11 +112,12 @@ sealed class VideoPage(Engine e) : Page(e)
     {
         if (mode == Mode.Pick) { PaintPicker(c); return; }
         if (mode == Mode.Search) { PaintSearch(c); return; }
-        if (capture is null || seen == 0) c.Label(mode == Mode.Web ? (E.Web.Error is { } x ? "Player failed: " + x : "Starting the player…") : "Waiting for the window…", 400, 246, 22, Draw.Dim, false, SKTextAlign.Center, 760);
+        if (mode == Mode.Tab) { using var p = tab!.Frame is { } f ? SKBitmap.Decode(f) : null; if (p is null) c.Label("Waiting for the picture…", 400, 246, 22, Draw.Dim, false, SKTextAlign.Center); else c.DrawBitmap(p, 0, 0); }
+        else if (capture is null || seen == 0) c.Label(mode == Mode.Web ? (E.Web.Error is { } x ? "Player failed: " + x : "Starting the player…") : "Waiting for the window…", 400, 246, 22, Draw.Dim, false, SKTextAlign.Center, 760);
         else capture.Draw(c, mode == Mode.Mirror && fill);
         if (mode == Mode.Mirror && WindowList.IsIconic(target)) { c.Box(new SKRect(170, 200, 630, 280), Draw.Panel); c.Label("Restore the window on your PC to see it here", 400, 247, 20, Draw.Text, true, SKTextAlign.Center); }
-        if (typing) keys.Paint(c, "Search"); else if (overlay) { if (Player) PaintPlayer(c, E.Web.State!); else PaintBar(c); }
-        if (!Player || overlay || E.Web.State!.Ad) PaintCorner(c);
+        if (typing) keys.Paint(c, "Search"); else if (overlay) { if (Player) PaintPlayer(c, State!); else PaintBar(c); }
+        if (!Player || overlay || State!.Ad) PaintCorner(c);
     }
 
     // Always there, so there is one obvious way out: ... opens the controls, X goes back to the sources.
@@ -160,13 +176,15 @@ sealed class VideoPage(Engine e) : Page(e)
     // ---- the player's own controls
     (string Glyph, string Name, Action Do)[] SharedButtons => [
         (Icons.Volume, "Only here", OnlyHere), (Icons.Pc, "Only on PC", ToPc), (Icons.Captions, E.Web.State is { Captions: true } ? "CC on" : "CC off", () => E.Web.Call("captions()"))];
-    (string Glyph, string Name, Action Do)[] PlayerButtons => Shared ? SharedButtons : [
+    (string Glyph, string Name, Action Do)[] TabButtons => [
+        (Icons.Captions, tab!.State is { Captions: true } ? "CC on" : "CC off", tab.Captions), (Icons.Speed, $"{tab.Rate:0.##}x", tab.Speed), (Icons.Skip, "Next", tab.Next), (Icons.Pc, "Only on PC", ToPc)];
+    (string Glyph, string Name, Action Do)[] PlayerButtons => tab is not null ? TabButtons : Shared ? SharedButtons : [
         (Icons.Back, "Browse", () => { E.Web.Call("leave()"); overlay = false; }), (Icons.Captions, E.Web.State is { Captions: true } ? "CC on" : "CC off", () => E.Web.Call("captions()")),
         (Icons.Speed, $"{E.Web.State?.Rate ?? 1:0.##}x", () => E.Web.Call("speed()")), (Icons.Skip, "Next", () => E.Web.Call("next()")), (Icons.Pc, "To PC", ToPc), (Icons.Apps, "Sources", ToPicker)];
     void PaintPlayer(SKCanvas c, PlayerState s)
     {
         c.DrawRect(0, 0, 800, 480, Draw.Fill(new SKColor(0, 0, 0, 0x8C)));
-        c.Wrapped(s.Title, 24, 40, 22, Draw.Text, 630, 2, 28, true); if (Shared) c.Label("Playing along with your PC, the sound is there", 24, 104, 16, Draw.Accent);
+        c.Wrapped(s.Title, 24, 40, 22, Draw.Text, 630, 2, 28, true); if (Shared) c.Label(tab is not null ? "From your PC, the sound is there" : "Playing along with your PC, the sound is there", 24, 104, 16, Draw.Accent);
         c.Label("−10", 220, 218, 26, Draw.Text, true, SKTextAlign.Center); c.Label("+10", 580, 218, 26, Draw.Text, true, SKTextAlign.Center);
         c.DrawCircle(400, 208, 50, Draw.Fill(new SKColor(0xF2, 0xEE, 0xE6, 0xF0))); c.Glyph(s.Paused ? Icons.Play : Icons.Pause, 400, 208, 38, Draw.Bg);
         double at = seekTo >= 0 ? seekTo : s.Position; float f = s.Duration > 0 ? (float)Math.Clamp(at / s.Duration, 0, 1) : 0, x = Bar.Left + Bar.Width * f;
@@ -217,9 +235,9 @@ sealed class VideoPage(Engine e) : Page(e)
         if (mode == Mode.Search) return;
         // Buttons act on touch-down: the deck reports a lift about a tenth of a second late.
         bool down = t.Phase == TouchPhase.Down;
-        if (down && (!Player || overlay || E.Web.State!.Ad) && t.X >= CornerX && t.Y < CornerH) { consumed = true; if (t.X >= 735) Out(true); else Show(!overlay); E.Redraw(); return; }
+        if (down && (!Player || overlay || State!.Ad) && t.X >= CornerX && t.Y < CornerH) { consumed = true; if (t.X >= 735) Out(true); else Show(!overlay); E.Redraw(); return; }
         if (consumed) return;
-        if (Player && !E.Web.State!.Ad) TouchPlayer(t, down, E.Web.State);
+        if (Player && !State!.Ad) TouchPlayer(t, down, State);
         else if (overlay && downY >= 388) { if (down) { consumed = true; Press(BarButtons); } }
         else if (mode == Mode.Web) E.Web.Touch(t.Phase, t.X, t.Y); // also ads, so Skip can be tapped
         else if (tap) Show(!overlay);

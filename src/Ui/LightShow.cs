@@ -84,8 +84,8 @@ public sealed class LightShow
     readonly (byte Light, SKColor Colour)[] places = new (byte, SKColor)[Places]; readonly (byte Light, SKColor Colour)?[] had = new (byte, SKColor)?[Places]; // wanted, and on the deck
     readonly bool[] sure = new bool[Places]; byte[]? last; // read back from the deck since it was written; the order the deck is working on
     (bool Run, int Count, int Speed)? engine; int at = -1, speed = 1; bool leave, odd, hold; string laid = "";
-    // ---- Everything else: what each should get, and what it got. Rings: the ten lights, and a last one that is partly lit.
-    byte[]? strip, stripHad; readonly byte[]?[] buttons = new byte[4][], buttonsHad = new byte[4][], rings = new byte[6][], ringsHad = new byte[6][], tips = new byte[6][], tipsHad = new byte[6][], fades = new byte[60][], fadesHad = new byte[60][];
+    // ---- Everything else: what each should get, and what it got.
+    byte[]? strip, stripHad; readonly byte[]?[] buttons = new byte[4][], buttonsHad = new byte[4][], rings = new byte[6][], ringsHad = new byte[6][], fades = new byte[60][], fadesHad = new byte[60][];
     readonly bool[] dial = new bool[6]; readonly double[] again = new double[6]; float level;
     /// True while something has to be worked out all the time.
     public bool Animated { get; private set; } public bool Listens { get; private set; } /// Seconds until the next step.
@@ -95,10 +95,11 @@ public sealed class LightShow
     string chosen = ""; bool fresh;
     void Chosen(string now, int pace) { if (now + pace == chosen) return; bool first = chosen == "", other = !chosen.StartsWith(now); chosen = now + pace; if (first) return; if (other) { Array.Clear(had); Array.Clear(sure); at = -1; } fresh = true; }
     /// After a reconnect nothing is known about the deck.
-    public void Reset() { lock (gate) { engine = null; at = -1; last = null; stripHad = null; Array.Clear(had); Array.Clear(sure); foreach (var x in new[] { buttonsHad, ringsHad, tipsHad, fadesHad }) Array.Clear(x); } }
-    /// At every click the deck paints over the ring by itself, so it needs its lights again: at once, and once more in case the two crossed.
-    public void Turned(int knob, double time) { lock (gate) { Forget(knob); again[knob] = time + .09; } }
-    void Forget(int ring) { ringsHad[ring] = tipsHad[ring] = null; Array.Clear(fadesHad, ring * 10, 10); }
+    public void Reset() { lock (gate) { engine = null; at = -1; last = null; stripHad = null; Array.Clear(had); Array.Clear(sure); foreach (var x in new[] { buttonsHad, ringsHad, fadesHad }) Array.Clear(x); } }
+    /// The deck painted over a ring by itself, so it needs its lights again: at once, and once more in case the two crossed. But at a click it
+    /// draws the knob's level, in the colour last given: a ring that shows just that is left to it, or the two would bounce (2026-12-24).
+    public void Turned(int knob, double time, bool click = false) { lock (gate) { if (click && dial[knob] && ringsHad[knob] is not null) return; Forget(knob); again[knob] = time + .09; } }
+    void Forget(int ring) { ringsHad[ring] = null; Array.Clear(fadesHad, ring * 10, 10); }
 
     /// Every state a fade goes through at this speed, from dark to bright and back, the way the deck counts it.
     static readonly (int Step, bool Up)[][] states = [.. Enumerable.Range(0, 5).Select(States)];
@@ -162,14 +163,13 @@ public sealed class LightShow
             for (int i = 0; i < 6; i++)
             {
                 if (again[i] > 0 && w.Time >= again[i]) { again[i] = 0; Forget(i); }
-                var d = w.Dials?[i]; dial[i] = d is not null; tips[i] = null; bool ripple = !own && d is null && ringMode == "Ripple";
+                var d = w.Dials?[i]; dial[i] = d is not null; bool ripple = !own && d is null && ringMode == "Ripple";
                 if (d is not null)
-                {   // the volume in tenths; what is left over dims the next light
-                    var c = d.Muted ? SKColors.Red : Dim(d.Colour, Math.Max(.4, bright)); double v = Math.Clamp(d.Level, 0, 1) * 10; int full = (int)(v + .001); double rest = v - full; rings[i] = Ring(i, c, full);
-                    if (full < 10 && (rest > .08 || full == 0 && v > .04)) { c = Dim(c, Math.Max(.05, rest * rest)); tips[i] = Protocol.Light(Protocol.RingLight(i, full), c.Red, c.Green, c.Blue); }
+                {   // where the knob stands, in tenths; from there on the deck draws it
+                    var c = d.Muted ? SKColors.Red : Dim(d.Colour, Math.Max(.4, bright)); rings[i] = Ring(i, c, (int)Math.Ceiling(Math.Clamp(d.Level, 0, 1) * 10 - .001));
                 }
                 else rings[i] = waving[i] || ripple ? null : Ring(i, own ? w.Own![4] : Dim(ringMode switch { "Drift" => Hue(Math.Floor(moved * 10) / 10 * rate - i / 8.0) /* six orders a step: ten steps a second is what the deck can take */, "Rainbow" => Hue(moved * rate), "Pulse" => Dim(r, breath), "Music" => Dim(r, beat), "Off" => SKColors.Black, _ => r }, bright));
-                if (rings[i] is null) ringsHad[i] = null; if (tips[i] is null) tipsHad[i] = null; var f = Dim(r, bright);
+                if (rings[i] is null) ringsHad[i] = null; var f = Dim(r, bright);
                 for (int k = 0; k < 10; k++) { int n = i * 10 + k; fades[n] = ripple ? [Protocol.RingLight(i, k), (byte)FadeSpeed(speed), (byte)((k * 6 + i * 10) % 60), f.Red, f.Green, f.Blue] : null; if (!ripple) fadesHad[n] = null; }
             }
         }
@@ -198,24 +198,28 @@ public sealed class LightShow
     void Learn(byte[] order, byte[]? held)
     {
         bool wave = order[3] == 0xE0;
-        if (held is null) { if (wave) { had[order[10]] = null; sure[order[10]] = false; at = -1; engine = null; } else { stripHad = null; foreach (var x in new[] { buttonsHad, ringsHad, tipsHad, fadesHad }) Array.Clear(x); } return; }
+        if (held is null) { if (wave) { had[order[10]] = null; sure[order[10]] = false; at = -1; engine = null; } else { stripHad = null; foreach (var x in new[] { buttonsHad, ringsHad, fadesHad }) Array.Clear(x); } return; }
         if (!wave) return; int i = held[5]; sure[i] = at != i; at = i; had[i] = held[6] < 96 ? (held[6], new SKColor(held[7], held[8], held[9])) : null; // turning to a place shows what is really in it
     }
+    /// A ring just taken in hand still has places in the wave. That is no reason to stop the wave, which would halt all the other lights:
+    /// they are replaced in one go, too quickly for it to take a step.
+    bool parting; bool Leaving(int light) => !hold && Group(light) is < 6 and var g && dial[g]; bool Leaves() { for (int i = 0; i < Used; i++) if (had[i] is { } h && Leaving(h.Light)) return true; return false; }
     byte[]? Pick(double time)
     {
         // 1. The wave must never paint a light that has something else to show: run it only as far as its places are right.
         bool any = waving.Contains(true) || hold;
         if (any || engine is { Run: true } || engine is null && !leave)
         {
-            bool Right(int i) => had[i] is { } h && (hold ? h.Light == places[i].Light : waving[Group(h.Light)] || leave && Group(h.Light) == 7);
+            bool Right(int i) => had[i] is { } h && (hold ? h.Light == places[i].Light : waving[Group(h.Light)] || leave && Group(h.Light) == 7 || Leaving(h.Light));
+            if (Leaves()) parting = true; else if (parting) { parting = false; for (int i = 0; i < 6; i++) if (dial[i]) Forget(i); } // in case the wave took a step meanwhile
             int run = 0; while (any && run < Used && Right(run)) run++; run = run == Places ? Places : run >= Period ? Period : 0;
             var want = (run > 0, Math.Max(run, Period), speed); if (engine != want || fresh)
             {   // a running wave whose length changes under it can get stuck (seen once, 2026-12-23, while the deck still called it running): stop it first, then let it start again
                 engine = want.Item1 && engine is { Run: true } e && (fresh || e.Count != want.Item2) ? (false, want.Item2, want.Item3) : want; fresh = false; return Fill(Math.Max(0, at));
             }
         }
-        // 2. A knob in your hand.
-        for (int i = 0; i < 6; i++) if (dial[i]) { if (!Same(rings[i], ringsHad[i])) { tipsHad[i] = null; return ringsHad[i] = rings[i]; } if (!Same(tips[i], tipsHad[i])) return tipsHad[i] = tips[i]; }
+        // 2. A knob in your hand: only its colour matters, the deck keeps the level.
+        for (int i = 0; i < 6; i++) if (dial[i]) { if (ringsHad[i] is { } drawn && drawn.AsSpan(8, 3).SequenceEqual(rings[i].AsSpan(8, 3))) ringsHad[i] = rings[i]; else return ringsHad[i] = rings[i]; }
         // 3. Places that still hold the wave up take turns with everything below, or moving rings would keep them waiting.
         if (any && (odd = !odd) && Enumerable.Range(0, Used).Any(Blocks)) return Fill(Wrong());
         // 4. The rest, in one order where all are alike.

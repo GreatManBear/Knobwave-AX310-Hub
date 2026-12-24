@@ -15,7 +15,7 @@ static class Actions
     public static readonly Item[] All =
     [
         new("playpause", "Play / pause", Icons.Play), new("next", "Next track", Icons.Skip), new("previous", "Previous track", Icons.Previous), new("mutemic", "Microphone", Icons.Mic), new("mutepc", "Mute the PC", Icons.Mute), new("output", "Switch sound output", Icons.Volume),
-        new("timer:5", "5 minute timer", "\uE916"), new("timer:25", "25 minute focus", "\uE916"), new("stopwatch", "Stopwatch", "\uE916"), new("clock", "Clock", "\uE917"), new("lights", "Lights", Icons.Bulb), new("coin", "Flip a coin", "\uE8EF"), new("dice", "Roll a die", "\uF158"),
+        new("timer:5", "5 minute timer", "\uE916"), new("timer:25", "25 minute focus", "\uE916"), new("stopwatch", "Stopwatch", "\uE916"), new("clock", "Clock", "\uE917"), new("lights", "Lights", Icons.Bulb), new("display", "Display", Icons.Tv), new("clean", "Clean screen", Icons.Clean), new("coin", "Flip a coin", "\uE8EF"), new("dice", "Roll a die", "\uF158"),
         new("screenshot", "Screenshot", Icons.Snip), new("keys:Win+V", "Clipboard history", "\uE77F"), new("keys:Win+D", "Show the desktop", "\uE7F4"), new("keys:Win+.", "Emoji", "\uE76E"), new("keys:Win+Alt+R", "Record the game", "\uE7C8"), new("taskmgr.exe", "Task Manager", Icons.Gauge), new("ms-settings:", "Settings", "\uE713"),
         new("lock", "Lock the PC", Icons.Lock), new("screensoff", "Screens off", Icons.Moon), new("chrome", "Watch the PC's video here", Icons.Tv),
         new("tab:mixer", "Mixer", Icons.Volume), new("tab:video", "Video", Icons.Play), new("tab:hub", "Hub", Icons.Globe), new("tab:home", "Home", Icons.Home), new("tab:security", "Security", Icons.Shield), new("tab:pc", "PC", Icons.Pc), new("tab:apps", "Apps", Icons.Apps),
@@ -60,7 +60,7 @@ static class Actions
             case "output":
                 var o = e.Audio.State.Outputs; if (o.Count < 2) { e.Toast("There is only one sound output"); return; } int at = 0; while (at < o.Count && !o[at].IsDefault) at++; var to = o[(at + 1) % o.Count]; e.Audio.SetDefault(to.Id, false); e.Toast(to.Device == "" ? to.Name : $"{to.Name}, {to.Device}", 2.5); return;
             case "playpause": e.PlayPause(); return; case "next": Media.Next(); e.Toast("Next track"); return; case "previous": Media.Previous(); e.Toast("Previous track"); return;
-            case "chrome": e.TakeOver(); return; case "lock": Power.LockWorkStation(); return; case "screensoff": Power.ScreensOff(); return; case "clock": e.OpenClock(); return; case "lights": e.OpenLights(); return;
+            case "chrome": e.TakeOver(); return; case "lock": Power.LockWorkStation(); return; case "screensoff": Power.ScreensOff(); return; case "clock": e.OpenClock(); return; case "lights": e.OpenLights(); return; case "display": e.OpenDisplay(); return; case "clean": e.Clean(); return;
             case "screenshot": Open(e, "ms-screenclip:"); return;
             case "stopwatch": if (watch.IsRunning) watch.Stop(); else if (watch.Elapsed > TimeSpan.Zero) watch = new(); else watch.Start(); return;
             case "timer": if (e.TimerEnds > 0 && e.TimerFrom == low) e.StartTimer(0); else if (double.TryParse(arg, System.Globalization.CultureInfo.InvariantCulture, out var min) && min > 0) e.StartTimer(min * 60, low); return;
