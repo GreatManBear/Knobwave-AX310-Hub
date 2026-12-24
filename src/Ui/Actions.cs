@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Knobwave.Data;
 namespace Knobwave.Ui;
@@ -21,10 +21,11 @@ static class Actions
         new("tab:mixer", "Mixer", Icons.Volume), new("tab:video", "Video", Icons.Play), new("tab:hub", "Hub", Icons.Globe), new("tab:home", "Home", Icons.Home), new("tab:security", "Security", Icons.Shield), new("tab:pc", "PC", Icons.Pc), new("tab:apps", "Apps", Icons.Apps),
     ];
     public static bool IsProgram(string what) => Kind(what) == "";
-    static string Kind(string what)
+    /// "timer:5" is a timer first, although it is also on the list above.
+    public static string Kind(string what)
     {
-        if (All.Any(a => a.Do.Equals(what, StringComparison.OrdinalIgnoreCase) && !a.Do.EndsWith(".exe") && a.Do != "ms-settings:")) return "own";
-        int i = what.IndexOf(':'); return i > 1 && what[..i].ToLowerInvariant() is "timer" or "keys" or "text" or "sound" or "tab" or "time" ? what[..i].ToLowerInvariant() : what.Contains("://") ? "web" : "";
+        int i = what.IndexOf(':'); if (i > 1 && what[..i].ToLowerInvariant() is "timer" or "keys" or "text" or "sound" or "tab" or "time") return what[..i].ToLowerInvariant();
+        if (All.Any(a => a.Do.Equals(what, StringComparison.OrdinalIgnoreCase) && !a.Do.EndsWith(".exe") && a.Do != "ms-settings:")) return "own"; return what.Contains("://") ? "web" : "";
     }
     public static string Glyph(string what) => All.FirstOrDefault(a => a.Do.Equals(what, StringComparison.OrdinalIgnoreCase))?.Glyph ?? Kind(what) switch { "timer" => "\uE916", "keys" => Icons.Keyboard, "text" => "\uE8D2", "sound" => Icons.Volume, "tab" => Icons.Apps, "time" => "\uE917", "web" => Icons.Globe, _ => "" };
 
@@ -71,11 +72,7 @@ static class Actions
         }
     }
     static void Tell(Engine e, string kind, string s) { last = kind + ":" + s; lastAt = Engine.Now; e.Toast(s); int no = ++lastFor; _ = Task.Delay(8100).ContinueWith(_ => { if (no == lastFor) e.Redraw(); }); }
-    static void Open(Engine e, string what) => _ = Task.Run(() =>
-    {
-        try { if (what.StartsWith(Shell.Folder, StringComparison.OrdinalIgnoreCase)) Process.Start("explorer.exe", what)?.Dispose(); else Process.Start(new ProcessStartInfo(Environment.ExpandEnvironmentVariables(what)) { UseShellExecute = true })?.Dispose(); }
-        catch (Exception x) { e.Toast("Could not open that"); Log.Write("open: " + x.Message); }
-    });
+    static void Open(Engine e, string what) => _ = Task.Run(() => { if (Launcher.Open(what) is { } why) e.Toast(why); });
 }
 
 /// Sends keys and text to the program in front.

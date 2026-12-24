@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using Knobwave.Data; using Knobwave.Deck;
 using SkiaSharp;
 namespace Knobwave.Ui;
@@ -59,7 +59,7 @@ sealed class PcPage : Page
             return l;
         }
     }
-    static void Open(string what) { try { Process.Start(new ProcessStartInfo(what) { UseShellExecute = true }); } catch (Exception e) { Log.Write("open: " + e.Message); } }
+    static void Open(string what) => Launcher.Open(what);
     public override void Touch(TouchEvent t)
     {
         if (t.Phase == TouchPhase.Down) foreach (var b in Buttons) if (b.R.Contains(t.X, t.Y)) { b.Do(); E.Redraw(); return; }
