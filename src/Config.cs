@@ -109,7 +109,7 @@ public sealed class Config
     public int DimToPercent { get; set; } = 30;
     /// Dim the screen even while the PC is in use: only touching the deck counts. The lights stay as they are until nobody is there.
     public bool DimWhileInUse { get; set; }
-    /// The screen saver shows your photos and animations instead, each for this long. Empty folder name = Pictures\Knobwave.
+    /// The screen saver shows your photos and animations instead, each for this long (86400 = one a night). Empty folder name = Pictures\Knobwave.
     public bool SaverPhotos { get; set; }
     public int PhotoSeconds { get; set; } = 30;
     public string PhotoFolder { get; set; } = "";

@@ -26,7 +26,16 @@ sealed class Photos(Engine e)
             if (next is null && !loading) due = Math.Min(due, Math.Max(again, now is null ? 0 : since + Stay - 4)); else if (next is not null && since + Stay > t) due = Math.Min(due, since + Stay); return (int)Math.Clamp((due - t) * 1000 + 1, 5, 3000);
         }
     }
-    static double Stay => Math.Max(5, Config.Current.PhotoSeconds);
+    /// "One a night" as seconds. The folder is then looked at every ten minutes, for whether it is the next night yet.
+    public const int Night = 86400; static bool Nightly => Config.Current.PhotoSeconds >= Night;
+    static double Stay => Nightly ? 600 : Math.Max(5, Config.Current.PhotoSeconds);
+    /// Which of n it is on this night: all of them once in a mixed order, then again in another one, never the same twice in a row. A night lasts from noon to noon.
+    internal static int Tonight(int n, DateTime now)
+    {
+        if (n < 2) return 0; int day = DateOnly.FromDateTime(now.AddHours(-12)).DayNumber, round = day / n; var o = Order(round);
+        if (n > 2 && o[0] == Order(round - 1)[^1]) (o[0], o[1]) = (o[1], o[0]); return o[day % n];
+        int[] Order(int seed) { var all = Enumerable.Range(0, n).ToArray(); if (n > 2) new Random(seed * 7919 + n).Shuffle(all); return all; }
+    }
 
     public void Run(bool on)
     {
@@ -71,7 +80,7 @@ sealed class Photos(Engine e)
     public static bool Has => List().Count > 0;
     static List<string> List()
     {
-        if (!Directory.Exists(Folder)) return []; var all = Directory.EnumerateFiles(Folder, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }).Where(f => kinds.Contains(Path.GetExtension(f).ToLowerInvariant())).Take(20000).ToArray(); Random.Shared.Shuffle(all); return [.. all];
+        if (!Directory.Exists(Folder)) return []; var all = Directory.EnumerateFiles(Folder, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }).Where(f => kinds.Contains(Path.GetExtension(f).ToLowerInvariant())).Take(20000).ToArray(); if (Nightly) { all = [.. all.Where(f => !unreadable.ContainsKey(f)).Order(StringComparer.OrdinalIgnoreCase)]; return all.Length == 0 ? [] : [all[Tonight(all.Length, DateTime.Now)]]; } Random.Shared.Shuffle(all); return [.. all];
     }
 
     /// The picture to leave on the deck: the last one shown, or any still one if none was.
