@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Runs the tests side by side, in Git Bash on Windows. No deck needed; nothing is played, typed or opened on the PC.
 #   tests/run.sh                everything, 2 to 3 minutes
-#   tests/run.sh lights knobs   only these: photos markets apps lights rest share knobs discord soak settings pin stuck talk nap ha twin
+#   tests/run.sh lights knobs   only these: photos markets apps lights rest share knobs audio discord soak settings pin stuck talk nap ha twin
 # APP=<folder> tests a finished build instead of making one. Logs and pictures of every page end up in tests/out.
 cd "$(dirname "$0")" || exit 1; out="$PWD/out"; here="$PWD"; win() { cygpath -w "$1"; }
-[ $# -gt 0 ] && names=" $* " || names=" photos markets apps lights rest share knobs discord soak settings pin stuck talk nap ha twin "
+[ $# -gt 0 ] && names=" $* " || names=" photos markets apps lights rest share knobs audio discord soak settings pin stuck talk nap ha twin "
 rm -rf "$out"; mkdir -p "$out"
 if [ -z "$APP" ]; then APP="$out/app"; dotnet publish ../src -c Release -o "$APP" -v q > "$out/build.txt" 2>&1 || { grep -E "error" "$out/build.txt" | sort -u; echo "the build failed, nothing was tested"; exit 1; }; fi
 
@@ -16,7 +16,7 @@ one() {
 # with the made-up Home Assistant on its own port
 ha() { case "$names" in *" $1 "*) ;; *) return ;; esac; python home_assistant.py home/porch.jpg $3 > "$out/$1.calls.txt" 2>&1 & local h=$!; sleep 1; one "$1" ha "$2" AX310_HA=http://127.0.0.1:$3 AX310_HOME="$(win "$here/home")"; kill $h; }
 google="AX310_HOME=$(win "$here/home")"
-for t in photos markets apps lights rest share knobs discord soak; do one $t $t "" & done
+for t in photos markets apps lights rest share knobs audio discord soak; do one $t $t "" & done
 (one pin pin main "$google" & one stuck pin stuck "$google" & wait; one nap pin nap "$google") &
 (ha twin twin 18124; one talk pin talk "$google"; ha ha "" 18123) & wait
 one settings settings "" # draws many windows, which would disturb the tests that measure time

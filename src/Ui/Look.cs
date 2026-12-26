@@ -228,6 +228,13 @@ sealed class Sheet : Panel
         var c = card ??= Card(); int half = this.S(176), h = this.S(30), end = c.Width - this.S(16), first = end - 2 * half - this.S(8); if (heads.Length == 2) { for (int i = 0; i < 2; i++) Words(c, heads[i], Look.Small(this), Look.Sub, first + i * (half + this.S(8)) + this.S(2), row + this.S(10), half); row += this.S(26); } else c.Lines.Add(row);
         var l = Words(c, name, Look.Body(this), Look.Text, this.S(16), 0, first - this.S(24)); l.Top = row + (this.S(46) - l.PreferredHeight) / 2; int x = first; foreach (var k in new[] { a, b }) { c.Controls.Add(k); k.Font = Look.Body(this); if (k is Drop d) d.ItemHeight = this.S(24); k.SetBounds(x, row + this.S(8), half, h); k.Top = row + (this.S(46) - k.Height) / 2; x += half + this.S(8); } row += this.S(46);
     }
+    /// A row with several controls, each this wide, against the right side.
+    public void Line(string glyph, string name, params (Control Control, int Wide)[] all)
+    {
+        var c = card ??= Card(); if (row > 0) c.Lines.Add(row); int high = this.S(46), x = c.Width - this.S(16) + this.S(8); foreach (var (_, w) in all) x -= this.S(w) + this.S(8); c.Icons.Add((glyph, new(this.S(14), row, this.S(28), high)));
+        var l = new Label { Text = name, Font = Look.Body(this), ForeColor = Look.Text, BackColor = Look.Card, AutoSize = false, AutoEllipsis = true, UseMnemonic = false, TextAlign = ContentAlignment.MiddleLeft, Bounds = new(this.S(54), row + this.S(8), x - this.S(62), this.S(30)) }; c.Controls.Add(l);
+        foreach (var (k, w) in all) { c.Controls.Add(k); k.Font = Look.Body(this); if (k is Drop d) d.ItemHeight = this.S(24); k.SetBounds(x, 0, this.S(w), this.S(k is Slider ? 28 : 30)); k.Top = row + (high - k.Height) / 2; x += this.S(w) + this.S(8); } row += high;
+    }
     /// A row that only says something.
     public void Says(string glyph, string name, string what) { var c = card ??= Card(); if (row > 0) c.Lines.Add(row); int x = this.S(54), h = this.S(46); var a = Words(c, name, Look.Body(this), Look.Text, x, 0, c.Width / 2); a.Top = row + (h - a.PreferredHeight) / 2; var b = Words(c, what, Look.Body(this), Look.Sub, 0, 0, c.Width / 2); b.Location = new(c.Width - this.S(16) - b.PreferredWidth, a.Top); c.Icons.Add((glyph, new(this.S(14), row, this.S(28), h))); row += h; }
     /// Buttons next to each other, in the card.

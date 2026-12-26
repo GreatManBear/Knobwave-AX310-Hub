@@ -11,6 +11,8 @@ public sealed record Channel(string Key, string Name, SKImage? Icon, SKColor Col
 {
     /// False for a pinned app that is not playing (its knob waits for it), and for a knob with nothing on it (no key).
     public bool Here { get; init; } = true;
+    /// The output it plays through, or empty for Windows' default. Only read while Watching.
+    public string Route { get; init; } = "";
 }
 public sealed record Endpoint(string Id, string Name, string Device, bool IsDefault);
 public sealed record AudioState(Channel? Mic, Channel? Master, IReadOnlyList<Channel> Apps, IReadOnlyList<Endpoint> Outputs, IReadOnlyList<Endpoint> Inputs)
@@ -31,20 +33,24 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
 
     /// Nobody is looking: read the meters four times a second instead of twelve.
     public volatile bool Calm;
+    volatile bool watching; /// The settings show the mixer: look once a second.
+    public bool Watching { get => watching; set { watching = value; rescan = true; wake.Set(); } }
     volatile bool listening; /// The loudness of everything the PC plays, for the lights, while Listening is on.
     public volatile float Level; public bool Listening { get => listening; set { if (listening == value) return; listening = value; if (value) wake.Set(); else Level = 0; } }
 
     sealed class App
     {
-        public required string Key, Name; public SKImage? Icon; public SKColor Colour;
+        public required string Key, Name; public string Route = ""; public SKImage? Icon; public SKColor Colour;
         public List<AudioSessionControl> Sessions = []; public long LastActive, LastSeen; public float Volume = 1, Peak; public bool Muted, Active, IsGame, Kept;
     }
 
     readonly ConcurrentQueue<Action> work = new(); readonly AutoResetEvent wake = new(false);
     readonly Dictionary<string, App> apps = [], away = []; List<App> order = []; string playing = ""; int held; readonly string[] seats = ["", "", "", ""];
     readonly Dictionary<string, MMDevice> devices = []; IReadOnlyList<Endpoint> outputs = [], inputs = [];
-    MMDevice? output, input; volatile bool stop; readonly Thread thread;
+    MMDeviceEnumerator? all; MMDevice? output, input; volatile bool stop; readonly Thread thread;
 
+    /// Replaced in tests.
+    public static Func<string?, bool> IsGame = Games.Is;
     static readonly App nothing = new() { Key = "", Name = "" };
     /// For tests: show this and touch no sound.
     public void Pretend(AudioState s) { lock (work) { pretend = true; State = s; } Changed?.Invoke(); } volatile bool pretend;
@@ -56,7 +62,7 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
 
     public void Change(string key, float delta) => Post(() =>
     {
-        if (EndpointVolume(key) is { } ep) { ep.MasterVolumeLevelScalar = Math.Clamp(ep.MasterVolumeLevelScalar + delta, 0, 1); if (delta > 0 && ep.Mute) ep.Mute = false; }
+        rise.Remove(key); if (EndpointVolume(key) is { } ep) { ep.MasterVolumeLevelScalar = Math.Clamp(ep.MasterVolumeLevelScalar + delta, 0, 1); if (delta > 0 && ep.Mute) ep.Mute = false; }
         else if (apps.TryGetValue(key, out var a))
         {
             a.LastActive = Environment.TickCount64; ReadVolume(a); float v = Math.Clamp(a.Volume + delta, 0, 1); a.Volume = v; if (delta > 0) a.Muted = false;
@@ -67,7 +73,7 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
     /// Sets a volume; louder also ends a mute.
     public void Set(string key, float volume, bool louder) => Post(() =>
     {
-        if (EndpointVolume(key) is { } ep) { ep.MasterVolumeLevelScalar = volume; if (louder && ep.Mute) ep.Mute = false; }
+        rise.Remove(key); if (EndpointVolume(key) is { } ep) { ep.MasterVolumeLevelScalar = volume; if (louder && ep.Mute) ep.Mute = false; }
         else if (apps.TryGetValue(key, out var a))
         {
             a.LastActive = Environment.TickCount64; a.Volume = volume; if (louder) a.Muted = false;
@@ -77,12 +83,13 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
 
     public void ToggleMute(string key) => Post(() =>
     {
-        if (EndpointVolume(key) is { } ep) ep.Mute = !ep.Mute;
+        rise.Remove(key); if (EndpointVolume(key) is { } ep) ep.Mute = !ep.Mute;
         else if (apps.TryGetValue(key, out var a)) { ReadVolume(a); bool m = !a.Muted; a.Muted = m; foreach (var s in a.Sessions) Try(() => s.SimpleAudioVolume.Mute = m); }
     });
 
     /// Makes a device the Windows default, like picking it in the volume flyout.
-    public void SetDefault(string id, bool isInput) => Post(() =>
+    public void SetDefault(string id, bool isInput) => Post(() => MakeDefault(id, isInput));
+    void MakeDefault(string id, bool isInput)
     {
         var p = (IPolicyConfig)new PolicyConfigClient();
         try
@@ -92,14 +99,64 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
         }
         finally { Marshal.ReleaseComObject(p); }
         rescan = true;
+    }
+    /// Has one program play through another output, or through the default again (null). Windows keeps this.
+    public void Route(string key, string? id) => Post(() =>
+    {
+        if (!apps.TryGetValue(key, out var a)) return; bool ok = true; foreach (uint pid in Pids(a)) ok &= Routing.Set(pid, id); if (!ok) Log.Write("audio: Windows did not move " + a.Name); rescan = true;
     });
+    static IEnumerable<uint> Pids(App a) => a.Sessions.Select(s => { try { return s.IsSystemSoundsSession ? 0 : s.GetProcessID; } catch (COMException) { return 0u; } }).Where(p => p != 0).Distinct();
+
+    // ---- presets
+    // Turning down happens at once, turning up over about a second, so nothing is suddenly loud. A program that starts later gets its level too,
+    // once: after that it is yours. A preset for games ends with the game, and everything goes back to where it was.
+    sealed class Before { public Preset? On; public readonly Dictionary<string, (float Volume, bool Muted)> Levels = []; public string? Output; }
+    Preset? on; Before? before; string inGame = ""; readonly HashSet<string> placed = []; readonly Dictionary<string, float> rise = []; readonly Dictionary<string, (float Volume, bool Muted)> late = [];
+    /// The preset that was chosen last, or empty.
+    public volatile string Chosen = "";
+    public void Use(Preset p) { if (pretend) { Chosen = p.Name; Changed?.Invoke(); return; } Post(() => { before = null; late.Clear(); Apply(p); }); }
+    void Apply(Preset p)
+    {
+        on = p; Chosen = p.Name; placed.Clear(); rise.Clear(); Log.Write("preset: " + p.Name);
+        if (p.Output is { } id && id != output?.ID && outputs.Any(o => o.Id == id)) { if (before is not null) before.Output = output?.ID; MakeDefault(id, false); output = all!.GetDevice(id); }
+        if (p.Master is { } m) Place("master", m); if (p.Mic is { } i) Place("mic", i); PlaceApps();
+        Changed?.Invoke();
+    }
+    void PlaceApps()
+    {
+        if (on is null && late.Count == 0) return;
+        foreach (var a in apps.Values) if (a.Sessions.Count > 0 && placed.Add(a.Key)) if (on is { } p && Presets.Level(p, a.Key, a.IsGame) is { } l) Place(a.Key, l); else if (late.Remove(a.Key, out var was)) To(a.Key, was.Volume, was.Muted);
+    }
+    (float Volume, bool Muted)? Now(string key) { if (EndpointVolume(key) is { } ep) return (ep.MasterVolumeLevelScalar, ep.Mute); if (!apps.TryGetValue(key, out var a) || a.Sessions.Count == 0) return null; ReadVolume(a); return (a.Volume, a.Muted); }
+    void Place(string key, int level) { if (Now(key) is not { } now) return; before?.Levels.TryAdd(key, late.Remove(key, out var was) ? was : now); To(key, level < 0 ? now.Volume : level / 100f, level < 0); }
+    void To(string key, float v, bool mute)
+    {
+        rise.Remove(key); if (Now(key) is not { } now) return; if (mute || v <= now.Volume && !now.Muted) { Put(key, v, mute); return; } if (now.Muted) Put(key, 0, false); rise[key] = v;
+    }
+    void Put(string key, float v, bool mute)
+    {
+        if (EndpointVolume(key) is { } ep) { if (mute) ep.Mute = true; ep.MasterVolumeLevelScalar = v; if (!mute) ep.Mute = false; }
+        else if (apps.TryGetValue(key, out var a)) { a.Volume = v; a.Muted = mute; foreach (var s in a.Sessions) Try(() => { var x = s.SimpleAudioVolume; if (mute) x.Mute = true; x.Volume = v; if (!mute && x.Mute) x.Mute = false; }); }
+    }
+    void Rise(float by = .05f) { foreach (var (key, to) in rise.ToList()) { if (Now(key) is not { } now) { rise.Remove(key); continue; } float v = Math.Min(to, now.Volume + by); Put(key, v, false); if (v >= to) rise.Remove(key); } }
+    void WatchGame()
+    {
+        string want = apps.Values.Any(a => a.IsGame && a.Sessions.Count > 0) ? Config.Current.GamePreset : ""; if (want == inGame) return; inGame = want;
+        GoBack(); if (want != "" && Presets.Find(want) is { } p) { before = new() { On = on }; Apply(p); }
+    }
+    void GoBack()
+    {
+        if (before is not { } b) return; before = null; on = b.On; Chosen = on?.Name ?? ""; rise.Clear(); placed.Clear(); Log.Write("preset: back to before the game");
+        foreach (var a in apps.Values) if (a.Sessions.Count > 0) placed.Add(a.Key); foreach (var (key, was) in b.Levels) if (Now(key) is null) late[key] = was; else To(key, was.Volume, was.Muted);
+        if (b.Output is { } id && outputs.Any(o => o.Id == id)) MakeDefault(id, false);
+    }
 
     AudioEndpointVolume? EndpointVolume(string key) => key switch { "master" => output?.AudioEndpointVolume, "mic" => input?.AudioEndpointVolume, _ => null };
     static void Try(Action a) { try { a(); } catch (COMException e) { Log.Write("audio: " + e.Message); } catch (InvalidCastException) { } }
 
     void Run()
     {
-        var en = new MMDeviceEnumerator(); en.RegisterEndpointNotificationCallback(this); long lastScan = 0, lastVolumes = 0, lastStates = 0;
+        var en = all = new MMDeviceEnumerator(); en.RegisterEndpointNotificationCallback(this); long lastScan = 0, lastVolumes = 0, lastStates = 0;
         while (!stop)
         {
             if (pretend) { wake.WaitOne(1000); continue; }
@@ -107,16 +164,18 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
             try
             {
                 while (work.TryDequeue(out var a)) { Try(a); posted = true; }
+                if (rise.Count > 0) { Try(() => Rise()); posted = true; }
                 long now = Environment.TickCount64; if (listening) Try(() => Level = output?.AudioMeterInformation.MasterPeakValue ?? 0);
                 // A full scan asks Windows about every device and program, so only do it when something was announced.
                 // Sessions that stop or end are not announced: a cheap check of the known ones covers that.
-                if (!rescan && fast && now - lastStates > 2000) { lastStates = now; if (Ended()) rescan = true; else Arrange(now); }
+                if (!rescan && (fast || watching) && now - lastStates > 2000) { lastStates = now; if (Ended()) rescan = true; else Arrange(now); }
                 if (rescan || now - lastScan > 60000) { rescan = false; lastScan = lastVolumes = lastStates = now; Scan(en); Publish(true); }
-                else if (fast || posted || !listening) { bool volumes = posted || now - lastVolumes > 400; if (volumes) lastVolumes = now; Publish(volumes); }
+                else if (fast || watching || posted || !listening) { bool volumes = posted || now - lastVolumes > 400; if (volumes) lastVolumes = now; Publish(volumes); }
             }
             catch (Exception e) { Log.Write("audio: " + e.Message); devices.Clear(); rescan = true; Thread.Sleep(1000); }
-            wake.WaitOne(fast || listening ? Calm ? 250 : 80 : 60000);
+            wake.WaitOne(rise.Count > 0 ? 40 : fast || listening ? Calm ? 250 : 80 : watching ? 1000 : 60000);
         }
+        if (before is not null) try { GoBack(); Rise(1); } catch (Exception e) { Log.Write("audio: " + e.Message); } // closed while a game runs
         try { en.UnregisterEndpointNotificationCallback(this); } catch { }
     }
 
@@ -152,7 +211,8 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
             if (a.Sessions.Count > 0) a.LastSeen = now;
             else if (now - a.LastSeen > 5000) { apps.Remove(a.Key); order.Remove(a); if (Pinned(a.Key)) { a.Active = a.Muted = false; a.Peak = 0; away[a.Key] = a; } }
         }
-        Arrange(now);
+        if (watching) foreach (var a in apps.Values) a.Route = Pids(a).FirstOrDefault() is var pid and not 0 ? Routing.Get(pid) : "";
+        WatchGame(); PlaceApps(); Arrange(now);
     }
     // Reading a device's name takes Windows about 30 ms of work, everything else in a scan 5 ms together. So names are read once.
     readonly ConcurrentDictionary<string, string> names = new();
@@ -182,7 +242,7 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
             if (name == "") try { name = FileVersionInfo.GetVersionInfo(path!).FileDescription?.Trim() ?? ""; } catch { }
             if (name == "") name = Path.GetFileNameWithoutExtension(path)!;
             var (icon, colour) = Native.Icon(path); away.Remove(key);
-            apps[key] = a = new App { Key = key, Name = name, Icon = icon, Colour = colour, IsGame = Games.Is(path) }; if (a.IsGame) Log.Write("audio: a game, " + name);
+            apps[key] = a = new App { Key = key, Name = name, Icon = icon, Colour = colour, IsGame = IsGame(path) }; if (a.IsGame) Log.Write("audio: a game, " + name);
         }
         a.Sessions.Add(s);
     }
@@ -228,7 +288,7 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
             a.Peak = peak;
         }
         var next = new AudioState(Device("mic", "Mic", input, new SKColor(0xE8, 0x6A, 0x6A), State.Mic, volumes), Device("master", "Master", output, new SKColor(0xF2, 0xEE, 0xE6), State.Master, volumes),
-            order.Select(a => new Channel(a.Key, a.Name, a.Icon, a.Colour, a.Volume, a.Muted, a.Peak, a.Active) { Here = apps.ContainsKey(a.Key) }).ToList(), outputs, inputs) { Fixed = held };
+            order.Select(a => new Channel(a.Key, a.Name, a.Icon, a.Colour, a.Volume, a.Muted, a.Peak, a.Active) { Here = apps.ContainsKey(a.Key), Route = a.Route }).ToList(), outputs, inputs) { Fixed = held };
         var old = State;
         if (old.Mic == next.Mic && old.Master == next.Master && ReferenceEquals(old.Outputs, next.Outputs) && ReferenceEquals(old.Inputs, next.Inputs) && old.Fixed == next.Fixed && old.Apps.SequenceEqual(next.Apps)) return;
         lock (work) { if (pretend) return; State = next; } Changed?.Invoke();

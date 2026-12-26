@@ -26,7 +26,7 @@ static class Protocol
     }
     public static byte[] Get(byte address, byte length) => Command(0x81, 0x10, address, length);
     /// Headphone socket, line-out socket, microphone gain.
-    public static byte LevelAddress(DeckLevel l) => l switch { DeckLevel.Headphones => 0x3C, DeckLevel.LineOut => 0x3D, _ => 0x1F };
+    public static byte LevelAddress(DeckLevel l) => l switch { DeckLevel.Headphones => 0x3C, DeckLevel.LineOut => 0x3D, DeckLevel.HearMic => Heard, DeckLevel.HearLine => Heard + 1, DeckLevel.HearConsole => Heard + 2, _ => 0x1F };
     // The deck mixes its six tracks twice: once for the headphones, and once for a recording. The knobs turn the tracks' volumes, 0 to 20, in one of
     // the two by themselves. Here they get the second, which nobody listens to, so turning a knob does not change what the PC plays.
     public const byte Heard = 0x27, Spare = 0x2E, RingMode = 0x1E;

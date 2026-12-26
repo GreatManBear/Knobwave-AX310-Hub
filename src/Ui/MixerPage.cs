@@ -12,7 +12,7 @@ sealed class MixerPage(Engine e) : Page(e)
     public int First { get; private set; }
     float pos, finger, dragFrom; double lastTick; AudioState? last; readonly Dictionary<string, float> peaks = []; bool animating;
     int downX, downY, lastY, lastX; double lastMove; float speed; string? grabbed; enum Drag { None, Level, Scroll } Drag drag;
-    string? picker; int pickScroll, pickFrom; // "mic" or "master" while choosing a device, "deck" for the deck's own sockets, "app:..." for an app's knob
+    string? picker; int pickScroll, pickFrom; // "mic" or "master" while choosing a device, "deck" for the deck's own sockets, "presets", "app:..." for an app's knob
     DeckLevel? deckGrab; int deckFrom;
 
     int Fixed => E.Audio.State.Fixed; float Slide => Left + Fixed * W;
@@ -89,12 +89,25 @@ sealed class MixerPage(Engine e) : Page(e)
     }
 
     IReadOnlyList<Endpoint> Devices => picker == "mic" ? E.Audio.State.Inputs : E.Audio.State.Outputs;
-    static readonly SKRect DeckPill = new(606, 62, 744, 100);
+    static readonly SKRect DeckPill = new(606, 62, 744, 100), PresetPill = new(490, 62, 598, 100);
+    public void ShowPresets() { picker = "presets"; pickScroll = 0; E.Redraw(); }
+    int Listed => picker == "presets" ? Config.Current.Presets.Count : Devices.Count;
+    void PaintPresets(SKCanvas c)
+    {
+        var all = Config.Current.Presets; c.Label("Presets", Left + 20, 88, 19, Draw.Text, true); c.Glyph(Icons.Close, 772, 82, 18, Draw.Dim); if (all.Count == 0) c.Label("Made in the settings, under Audio", (Left + 800) / 2, 260, 19, Draw.Dim, false, SKTextAlign.Center);
+        c.Save(); c.ClipRect(new SKRect(Left + 1, 104, 800, 480));
+        for (int i = 0; i < all.Count; i++)
+        {
+            bool on = all[i].Name == E.Audio.Chosen; var r = SKRect.Create(Left + 14, 106 + i * RowH - pickScroll, 800 - Left - 28, RowH - 8); if (r.Bottom < 100 || r.Top > 480) continue;
+            c.Box(r, on ? Draw.Raised : Draw.Panel); if (on) c.Glyph(Icons.Check, r.Right - 28, r.MidY, 20, Draw.Accent); c.Label(all[i].Name, r.Left + 16, r.Top + 24, 18, Draw.Text, true, max: 420); c.Label(Presets.Says(all[i], E.Audio.State), r.Left + 16, r.Top + 45, 15, Draw.Dim, max: 420);
+        }
+        c.Restore();
+    }
     void PaintDeck(SKCanvas c)
     {
         c.Label("Sockets on the deck", Left + 20, 88, 19, Draw.Text, true); c.Glyph(Icons.Close, 772, 82, 18, Draw.Dim);
         if (E.Deck.Sound is not { } s) { c.Label("Asking the deck…", (Left + 800) / 2, 260, 19, Draw.Dim, false, SKTextAlign.Center); return; }
-        foreach (var l in Enum.GetValues<DeckLevel>())
+        foreach (var l in new[] { DeckLevel.Headphones, DeckLevel.LineOut, DeckLevel.MicGain })
         {
             float mid = Left + 89 + (int)l * 178, v = s[l] / (float)DeckSound.Max(l), y = Bottom - (Bottom - Top) * v;
             c.Glyph(l == DeckLevel.MicGain ? Icons.Mic : l == DeckLevel.Headphones ? "\uE7F6" : Icons.Volume, mid, 122, 24, Draw.Accent);
@@ -110,8 +123,8 @@ sealed class MixerPage(Engine e) : Page(e)
     }
     void PaintPicker(SKCanvas c)
     {
-        if (picker == "deck") { PaintDeck(c); return; } if (picker!.StartsWith("app:")) { PaintPin(c, picker[4..]); return; }
-        c.Box(DeckPill, Draw.Raised, 19); c.Label("Deck sockets", DeckPill.MidX, DeckPill.MidY + 6, 16, Draw.Text, true, SKTextAlign.Center);
+        if (picker == "deck") { PaintDeck(c); return; } if (picker == "presets") { PaintPresets(c); return; } if (picker!.StartsWith("app:")) { PaintPin(c, picker[4..]); return; }
+        if (picker == "master") { c.Box(PresetPill, Draw.Raised, 19); c.Label("Presets", PresetPill.MidX, PresetPill.MidY + 6, 16, Draw.Text, true, SKTextAlign.Center); } c.Box(DeckPill, Draw.Raised, 19); c.Label("Deck sockets", DeckPill.MidX, DeckPill.MidY + 6, 16, Draw.Text, true, SKTextAlign.Center);
         c.Label(picker == "mic" ? "Microphone" : "Play sound through", Left + 20, 88, 19, Draw.Text, true); c.Glyph(Icons.Close, 772, 82, 18, Draw.Dim);
         c.Save(); c.ClipRect(new SKRect(Left + 1, 104, 800, 480));
         for (int i = 0; i < Devices.Count; i++)
@@ -164,7 +177,7 @@ sealed class MixerPage(Engine e) : Page(e)
                 else if (Math.Abs(dx) > 14 && Math.Abs(dx) > Math.Abs(dy) && downX > Left) drag = Drag.Scroll;
                 else if (Math.Abs(dy) > 10 && Math.Abs(dy) >= Math.Abs(dx) && downY < MuteTop && grabbed is not null) { drag = Drag.Level; lastY = t.Y; }
             }
-            if (overList && drag == Drag.Scroll) { if (!picker!.StartsWith("app:")) pickScroll = Math.Clamp(pickFrom - dy, 0, Math.Max(0, Devices.Count * RowH - 370)); E.Redraw(); }
+            if (overList && drag == Drag.Scroll) { if (!picker!.StartsWith("app:")) pickScroll = Math.Clamp(pickFrom - dy, 0, Math.Max(0, Listed * RowH - 370)); E.Redraw(); }
             else if (drag == Drag.Scroll)
             {
                 double now = Engine.Now; float dt = (float)Math.Max(.005, now - lastMove); speed = speed * .4f + -(t.X - lastX) / W / dt * .6f; lastX = t.X; lastMove = now;
@@ -181,7 +194,8 @@ sealed class MixerPage(Engine e) : Page(e)
             {
                 int i = (downY - 106 + pickScroll) / RowH;
                 if (picker!.StartsWith("app:")) { int p = Enumerable.Range(0, 5).FirstOrDefault(n => Place(n).Contains(downX, downY), -1); if (p >= 0) E.PinApp(picker[4..], p == 4 ? -1 : p); if (p >= 0 || downY < 104) picker = null; }
-                else if (DeckPill.Contains(downX, downY)) { picker = "deck"; E.Deck.ReadSound(); } else if (downY < 104) picker = null; else if (i < Devices.Count) { E.Audio.SetDefault(Devices[i].Id, picker == "mic"); picker = null; }
+                else if (picker == "presets") { if (downY >= 104 && i < Config.Current.Presets.Count) E.Audio.Use(Config.Current.Presets[i]); if (downY < 104) picker = null; }
+                else if (picker == "master" && PresetPill.Contains(downX, downY)) ShowPresets(); else if (DeckPill.Contains(downX, downY)) { picker = "deck"; E.Deck.ReadSound(); } else if (downY < 104) picker = null; else if (i < Devices.Count) { E.Audio.SetDefault(Devices[i].Id, picker == "mic"); picker = null; }
             }
             else if (downX < Left && downY < 142) { string k = downX < W ? "mic" : "master"; picker = picker == k ? null : k; pickScroll = 0; }
             else if (downY < 142 && !string.IsNullOrEmpty(grabbed)) picker = "app:" + grabbed;

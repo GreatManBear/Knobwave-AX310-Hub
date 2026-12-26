@@ -233,6 +233,7 @@ sealed class Engine : IDisposable
         page.Leave(); page = pages[i]; page.Enter(); Lights();
     }
     public void OpenDeals() { int i = Array.FindIndex(pages, p => p is HubPage); if (page != pages[i]) Go(i); ((HubPage)page).ShowDeals(); }
+    public void OpenPresets() { if (page != mixer) Go(0); mixer.ShowPresets(); dirty = true; }
     public void OpenClock() => Open(clock); public void OpenLights() { lightsPage.Show(false); Open(lightsPage); } public void OpenDisplay() { lightsPage.Show(true); Open(lightsPage); }
     /// Somebody is at the door: the camera comes up by itself, wherever the deck was, and goes again after a while if nobody touches it.
     Page? rangOver; bool rangSaver; double rangAt = -1; public static double RingSeconds = 45;

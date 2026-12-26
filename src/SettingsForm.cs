@@ -13,7 +13,7 @@ sealed class SettingsForm : Form
     public SettingsForm(Engine engine, Action connect)
     {
         this.engine = engine; this.connect = connect; Look.Load(); Text = "Knobwave - AX310 Hub"; Icon = Program.MakeIcon(); AutoScaleMode = AutoScaleMode.None; StartPosition = FormStartPosition.CenterScreen; KeyPreview = true;
-        pages = [("Buttons", "\uE815", Buttons), ("Macros", "\uE945", MacroPage), ("Apps", Icons.Apps, AppsPage), ("Lights", Icons.Bulb, LightPage), ("Display", Icons.Tv, DisplayPage), ("Hub", Icons.Globe, HubPage), ("General", "\uE713", General)];
+        pages = [("Buttons", "\uE815", Buttons), ("Macros", "\uE945", MacroPage), ("Apps", Icons.Apps, AppsPage), ("Audio", Icons.Volume, AudioPage), ("Lights", Icons.Bulb, LightPage), ("Display", Icons.Tv, DisplayPage), ("Hub", Icons.Globe, HubPage), ("General", "\uE713", General)];
         Look.Dress(this); Build(); Size = new(Width + this.S(900) - ClientSize.Width, Height + Math.Min(this.S(784), Screen.FromControl(this).WorkingArea.Height * 9 / 10) - ClientSize.Height); MinimumSize = new(Width, this.S(500)); MaximumSize = new(Width, 9999); MaximizeBox = false;
         void FromElsewhere() { if (IsHandleCreated && !IsDisposed) BeginInvoke(() => { if (ActiveForm != this && !building) Open(at); }); } // changed on the deck
         Config.Changed += FromElsewhere; FormClosed += (_, _) => Config.Changed -= FromElsewhere;
@@ -88,11 +88,11 @@ sealed class SettingsForm : Form
         p.Buttons([.. first, B("Up", "\uE70E", () => Turn((l, i) => Shift(l, i, -1))), B("Down", "\uE70D", () => Turn((l, i) => Shift(l, i, 1))), B("Remove", "\uE74D", () => Turn((l, i) => { l.RemoveAt(i); return i; }))]); return box;
     }
 
-    internal static string Called(string what) => Actions.All.FirstOrDefault(a => a.Do.Equals(what, StringComparison.OrdinalIgnoreCase))?.Name ?? (Now.Tiles ?? []).FirstOrDefault(t => t.Do == what)?.Name ?? Actions.Kind(what) switch { "macro" => what[6..], "wait" => "Wait", _ => what.Replace(Shell.Folder, "App: ") };
+    internal static string Called(string what) => Actions.All.FirstOrDefault(a => a.Do.Equals(what, StringComparison.OrdinalIgnoreCase))?.Name ?? (Now.Tiles ?? []).FirstOrDefault(t => t.Do == what)?.Name ?? Actions.Kind(what) switch { "macro" => what[6..], "preset" => "Sound: " + what[7..], "wait" => "Wait", _ => what.Replace(Shell.Folder, "App: ") };
     /// What a button can do: the usual, everything there is, macros, the tiles, and something else.
     Drop Does(int part, string name, string who, string usual, string now, Action<string> set)
     {
-        List<Choice> l = [new(usual, ""), .. Now.Macros.Select(m => new Choice("Macro: " + m.Name, "macro:" + m.Name)), .. Actions.All.Select(a => new Choice(a.Name, a.Do)), .. (Now.Tiles ?? []).Where(t => Actions.All.All(a => a.Do != t.Do)).Select(t => new Choice(t.Name, t.Do))];
+        List<Choice> l = [new(usual, ""), .. Now.Macros.Select(m => new Choice("Macro: " + m.Name, "macro:" + m.Name)), .. Now.Presets.Select(x => new Choice("Sound: " + x.Name, "preset:" + x.Name)), .. Actions.All.Select(a => new Choice(a.Name, a.Do)), .. (Now.Tiles ?? []).Where(t => Actions.All.All(a => a.Do != t.Do)).Select(t => new Choice(t.Name, t.Do))];
         if (now != "" && l.All(x => !x.Do.Equals(now, StringComparison.OrdinalIgnoreCase))) l.Add(new(Called(now), now)); l.Add(new("Something else…", "?"));
         var box = Box(l, now, v => { if (v != "?") { set(v); return; } if (New(false) is { } t) set(t.Do); Again(); }); box.AccessibleName = $"{who}, {name}"; Marks(box, part); return box;
     }
@@ -142,7 +142,8 @@ sealed class SettingsForm : Form
     static void Rewire(string from, string to)
     {
         var g = Now; string F(string s) => s == from ? to : s; (g.PressMixerButton, g.PressVideoButton, g.PressHubButton, g.PressPlayButton) = (F(g.PressMixerButton), F(g.PressVideoButton), F(g.PressHubButton), F(g.PressPlayButton)); (g.HoldMixerButton, g.HoldVideoButton, g.HoldHubButton, g.HoldPlayButton) = (F(g.HoldMixerButton), F(g.HoldVideoButton), F(g.HoldHubButton), F(g.HoldPlayButton));
-        if (g.Tiles is { } l) g.Tiles = [.. l.Where(t => to != "" || t.Do != from).Select(t => t.Do == from ? new Tile(to[6..], to) : t)];
+        if (g.Tiles is { } l) g.Tiles = [.. l.Where(t => to != "" || t.Do != from).Select(t => t.Do == from ? new Tile(to[(to.IndexOf(':') + 1)..], to) : t)];
+        if (from.StartsWith("preset:")) g.Macros = [.. g.Macros.Select(m => m with { Steps = [.. m.Steps.Select(F).Where(x => x != "")] })];
     }
 
     void AppsPage()
@@ -152,6 +153,64 @@ sealed class SettingsForm : Form
         box = Listed(Now.Tiles ?? [], t => new(Actions.Glyph(t.Do) is { Length: > 0 } g ? g : Icons.Apps, t.Name, Called(t.Do) is var c && c == t.Name ? "" : c), l => Now.Tiles = l, "No tiles", 250, B("Add", Icons.Add, () => Add(New(true))),
             B("Rename", "\uE70F", () => { int i = box.SelectedIndex; if (i >= 0 && Ask("Rename", "Name", Now.Tiles![i].Name, null, "") is { A.Length: > 0 } r) { var l = Now.Tiles.ToList(); l[i] = l[i] with { Name = r.A }; Now.Tiles = l; Keep(); Again(); } }));
     }
+
+    void AudioPage()
+    {
+        // ---- the mixer: the same volumes as on the deck, live
+        var g = Now; var audio = engine.Audio; var s = audio.State; var live = new Dictionary<string, (Slider Volume, Flat Mute, Drop? Out)>(); bool showing = false; var page = p; audio.Watching = true; p.Head("Mixer");
+        IEnumerable<Channel> All(AudioState x) => new[] { x.Master, x.Mic }.OfType<Channel>().Concat(x.Apps.Where(a => a.Here && a.Key != "")); static string Which(Endpoint e) => e.Device == "" ? e.Name : $"{e.Name} ({e.Device})";
+        foreach (var c in All(s))
+        {
+            string key = c.Key; bool own = key is "master" or "mic"; var vol = new Slider { Maximum = 100, SmallChange = 1, LargeChange = 5, Value = (int)MathF.Round(c.Volume * 100), Says = v => v + "%", AccessibleName = c.Name + ", volume" }; int last = vol.Value; vol.ValueChanged += (_, _) => { if (showing) { last = vol.Value; return; } audio.Set(key, vol.Value / 100f, vol.Value > last); last = vol.Value; };
+            var mute = new Flat { Text = c.Muted ? "Muted" : "Mute", AccessibleName = c.Name + ", mute" }; mute.Click += (_, _) => audio.ToggleMute(key); Drop? to = null;
+            if (key != KnobPlan.System)
+            {
+                to = new Drop { AccessibleName = c.Name + ", device", DropDownWidth = this.S(340) }; var l = key == "mic" ? s.Inputs : s.Outputs; if (!own) to.Items.Add(new Choice("Default output", "")); foreach (var e in l) to.Items.Add(new Choice(Which(e), e.Id));
+                Point(to, own ? l.FirstOrDefault(e => e.IsDefault)?.Id ?? "" : c.Route); to.SelectionChangeCommitted += (_, _) => { string id = ((Choice)to.SelectedItem!).Do; if (own) audio.SetDefault(id, key == "mic"); else audio.Route(key, id == "" ? null : id); };
+            }
+            p.Line(key == "mic" ? Icons.Mic : own ? Icons.Volume : Icons.Apps, c.Name, to is null ? [(vol, 300), (mute, 72), (new Label { BackColor = Look.Card }, 210)] : [(vol, 300), (mute, 72), (to, 210)]); live[key] = (vol, mute, to);
+        }
+        if (live.Count == 0) p.Says(Icons.Volume, "No sound device", ""); static void Point(Drop d, string id) { int i = d.Items.Cast<Choice>().ToList().FindIndex(x => x.Do == id); if (d.SelectedIndex != i) d.SelectedIndex = i; }
+        string made = string.Join("|", live.Keys), devices = string.Join("|", s.Outputs.Concat(s.Inputs).Select(e => e.Id)), chosen = audio.Chosen;
+        void Refresh()
+        {
+            if (page.IsDisposed || page != p) return; var n = audio.State; bool busy = live.Values.Any(x => x.Volume.Capture || x.Out is { DroppedDown: true });
+            if (!busy && (string.Join("|", All(n).Select(c => c.Key)) != made || string.Join("|", n.Outputs.Concat(n.Inputs).Select(e => e.Id)) != devices || audio.Chosen != chosen)) { Open(at); return; }
+            showing = true; foreach (var c in All(n)) if (live.TryGetValue(c.Key, out var x))
+            {
+                int v = (int)MathF.Round(c.Volume * 100); if (!x.Volume.Capture && x.Volume.Value != v) x.Volume.Value = v; if (x.Mute.Text != (c.Muted ? "Muted" : "Mute")) x.Mute.Text = c.Muted ? "Muted" : "Mute";
+                if (x.Out is { DroppedDown: false } o) Point(o, c.Key is "mic" or "master" ? (c.Key == "mic" ? n.Inputs : n.Outputs).FirstOrDefault(e => e.IsDefault)?.Id ?? "" : c.Route);
+            }
+            showing = false;
+        }
+        void Heard() { if (IsHandleCreated && !IsDisposed) try { BeginInvoke(Refresh); } catch (InvalidOperationException) { } }
+
+        // ---- presets
+        p.Split(418); p.Head("Presets"); var list = new Rows { Empty = "No presets", AccessibleName = "Presets" }; list.Items.AddRange([.. g.Presets.Select(x => new Rows.Row(x.Name == audio.Chosen ? Icons.Check : "\uE9E9", x.Name, Presets.Says(x, s)))]); int pick = g.Presets.FindIndex(x => x.Name == (preset == "" ? audio.Chosen : preset)); if (g.Presets.Count > 0) list.SelectedIndex = Math.Max(0, pick);
+        list.SelectedIndexChanged += (_, _) => { if (list.SelectedIndex >= 0) preset = Now.Presets[list.SelectedIndex].Name; }; Preset? Picked() => list.SelectedIndex is var i and >= 0 && i < Now.Presets.Count ? Now.Presets[i] : null; void Use() { if (Picked() is { } x) { preset = x.Name; audio.Use(x); } } list.DoubleClick += (_, _) => Use();
+        void Put(List<Preset> l, string name) { Now.Presets = l; preset = name; Keep(); Again(); }
+        void Change(Action<List<Preset>, int> how) { if (list.SelectedIndex is var i and >= 0) { var l = Now.Presets.ToList(); how(l, i); Put(l, preset); } }
+        void Shift(int by) => Change((l, i) => { int to = i + by; if (to >= 0 && to < l.Count) (l[i], l[to]) = (l[to], l[i]); preset = l[Math.Clamp(to, 0, l.Count - 1)].Name; });
+        string Unused(string n) { string x = n; for (int i = 2; Presets.Find(x) is not null; i++) x = $"{n} {i}"; return x; }
+        p.Block(list, 170); p.Buttons(B("Use", Icons.Check, Use), B("Save as new", Icons.Add, () => { if (Ask("New preset", "Name for the volumes as they are now", Unused("Preset"), null, "") is { A.Length: > 0 } r) { string n = Unused(r.A); Put([.. Now.Presets, Presets.Take(n, audio.State)], n); } }),
+            More("Change", "\uE70F", ("Save the volumes as they are now", () => Change((l, i) => l[i] = Presets.Take(l[i].Name, audio.State))),
+                ("Rename…", () => { if (Picked() is { } x && Ask("Rename", "Name", x.Name, null, "") is { A.Length: > 0 } r && r.A != x.Name) { string n = r.A.Equals(x.Name, StringComparison.OrdinalIgnoreCase) ? r.A : Unused(r.A); if (Now.GamePreset == x.Name) Now.GamePreset = n; if (audio.Chosen == x.Name) audio.Chosen = n; Rewire("preset:" + x.Name, "preset:" + n); Put([.. Now.Presets.Select(y => y.Name == x.Name ? y with { Name = n } : y)], n); } }),
+                ("Move up", () => Shift(-1)), ("Move down", () => Shift(1)), ("Delete", () => { if (Picked() is { } x) { if (Now.GamePreset == x.Name) Now.GamePreset = ""; Rewire("preset:" + x.Name, ""); Put([.. Now.Presets.Where(y => y.Name != x.Name)], ""); } })));
+        Pick("\uE7FC", "While a game runs", "Goes back afterwards.", [new("Change nothing", ""), .. g.Presets.Select(x => new Choice(x.Name, x.Name))], g.GamePreset, v => Now.GamePreset = v, 170);
+        p.Note("On the deck: in the mixer, tap Master, then Presets. Also for a button, a tile or a macro.");
+
+        // ---- the deck's own mixer
+        p.Next(); p.Head("Deck sockets"); var deckAt = new List<(DeckLevel Level, Slider Bar)>();
+        void Socket(string glyph, string name, DeckLevel l)
+        {
+            var bar = new Slider { Maximum = DeckSound.Max(l), SmallChange = 1, LargeChange = 2, Says = v => $"{v * 100 / DeckSound.Max(l)}%", Enabled = engine.Deck.Sound is not null, Value = engine.Deck.Sound?[l] ?? 0 }; bar.ValueChanged += (_, _) => { if (!showing) engine.Deck.SetSound(l, bar.Value); }; p.Row(glyph, name, "", bar, 220); deckAt.Add((l, bar));
+        }
+        Socket("\uE7F6", "Headphones", DeckLevel.Headphones); Socket(Icons.Volume, "Line out", DeckLevel.LineOut); Socket(Icons.Mic, "Mic gain", DeckLevel.MicGain);
+        p.Head("Also in the headphones"); Socket(Icons.Mic, "Your mic", DeckLevel.HearMic); Socket(Icons.Link, "Line in", DeckLevel.HearLine); Socket("\uE7FC", "Console", DeckLevel.HearConsole); p.Note("The deck mixes these by itself, without the PC and without delay.");
+        void Sockets(DeckEvent e) { if (e is DeckSoundRead && IsHandleCreated && !IsDisposed) try { BeginInvoke(() => { if (page.IsDisposed || engine.Deck.Sound is not { } d) return; showing = true; foreach (var (l, bar) in deckAt) { bar.Enabled = true; if (!bar.Capture) bar.Value = Math.Clamp(d[l], 0, bar.Maximum); } showing = false; }); } catch (InvalidOperationException) { } }
+        audio.Changed += Heard; engine.Deck.Event += Sockets; page.Disposed += (_, _) => { audio.Changed -= Heard; engine.Deck.Event -= Sockets; if (IsDisposed || Disposing || PageName != "Audio") audio.Watching = false; }; engine.Deck.ReadSound();
+    }
+    string preset = "";
 
     static readonly string[] colours = ["", "#FF0000", "#FF5000", "#FFB000", "#00FF30", "#00FFC0", "#0080FF", "#2000FF", "#A000FF", "#FFFFFF"], colourNames = ["Theme colour", "Red", "Orange", "Yellow", "Green", "Turquoise", "Blue", "Deep blue", "Purple", "White"];
     void Colours(string name, (string Do, string Name, Color Colour)[] all, string now, Action<string> set)
@@ -219,7 +278,7 @@ sealed class SettingsForm : Form
     /// Something new for a tile, a button or a macro.
     Tile? New(bool named, bool macros = true)
     {
-        List<Choice> kinds = [new("Program or file", "file"), new("Installed app", "app"), new("Website", "web"), new("Shortcut keys", "keys"), new("Text to type", "text"), new("Sound", "sound"), new("Timer", "timer"), .. named ? new[] { new Choice("Clock of another city", "time") } : [], .. macros && Now.Macros.Count > 0 ? new[] { new Choice("Macro", "macro") } : [], new("Other action", "own")];
+        List<Choice> kinds = [new("Program or file", "file"), new("Installed app", "app"), new("Website", "web"), new("Shortcut keys", "keys"), new("Text to type", "text"), new("Sound", "sound"), new("Timer", "timer"), .. named ? new[] { new Choice("Clock of another city", "time") } : [], .. macros && Now.Macros.Count > 0 ? new[] { new Choice("Macro", "macro") } : [], .. Now.Presets.Count > 0 ? new[] { new Choice("Sound preset", "preset") } : [], new("Other action", "own")];
         switch (Choose("What should it do?", kinds, false)?.Do)
         {
             case "file": { using var d = new OpenFileDialog { Title = "Choose a program or file", DereferenceLinks = false }; return d.ShowDialog(this) == DialogResult.OK ? new(Path.GetFileNameWithoutExtension(d.FileName), d.FileName) : null; }
@@ -231,6 +290,7 @@ sealed class SettingsForm : Form
             case "timer": return Ask("Timer", "Minutes", "10", null, "") is { } m && double.TryParse(m.A, out var min) && min > 0 ? new($"{m.A} minute timer", "timer:" + N(min)) : null;
             case "time": return Choose("Time zone", [.. TimeZoneInfo.GetSystemTimeZones().Select(z => new Choice(z.DisplayName, z.Id))]) is { } zone && Ask("Clock", "Name", zone.Name[(zone.Name.IndexOf(')') + 1)..].Split(',')[0].Trim(), null, "") is { } c ? new(c.A, "time:" + zone.Do) : null;
             case "macro": return Choose("Macro", [.. Now.Macros.Select(m2 => new Choice(m2.Name, "macro:" + m2.Name))], false) is { } mm ? new(mm.Name, mm.Do) : null;
+            case "preset": return Choose("Sound preset", [.. Now.Presets.Select(x => new Choice(x.Name, "preset:" + x.Name))], false) is { } sp ? new(sp.Name, sp.Do) : null;
             case "own": return Choose("Action", [.. Actions.All.Select(a => new Choice(a.Name, a.Do))]) is { } o ? new(o.Name, o.Do) : null;
             default: return null;
         }

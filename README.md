@@ -12,6 +12,8 @@ app makes it usable without the original one.
 ## What it does
 
 - **Mixer:** volume and mute per app, plus microphone and master. Apps can be pinned to a knob; games go to knob 5.
+- **Audio presets:** sets of volumes for a button, a tile or while a game runs. Also an output per app, and the deck's
+  own sockets and inputs.
 - **Video:** YouTube, any website or a PC window on the deck, with touch. A YouTube video playing on the PC can be shown on
   the deck too.
 - **Hub:** weather, headlines, market prices, and your own RSS feeds and websites.
@@ -34,7 +36,7 @@ or unzip **Knobwave-win-x64.zip** and start `Knobwave.exe`. Close Creator Centra
 
 The files are not signed, so Windows may warn: **More info > Run anyway**. GitHub builds them from this code.
 
-Click the tray icon for the settings: buttons, macros, apps, lights, display and accounts. The picture shows what the deck
+Click the tray icon for the settings: buttons, macros, apps, audio, lights, display and accounts. The picture shows what the deck
 shows; click a button or knob in it to set it.
 
 ![The settings window](docs/settings.png)
@@ -60,7 +62,8 @@ The deck is a USB HID device (`07CA:1310`), so Windows needs no extra driver.
   something changed, and only the changed parts are compressed again.
 - **Input:** the deck reports touch, knobs and buttons.
 - **Lights:** 96 of them, set through registers. The wave and snake are loaded once and then run on the deck itself.
-- **Audio:** the deck is a normal sound card. App volumes are set through Windows, not on the deck. Turning a knob slowly
+- **Audio:** the deck is a normal sound card. App volumes and outputs are set through Windows, not on the deck.
+  Line in, console and mic monitoring are mixed by the deck. Turning a knob slowly
   changes a volume by 1 to 2%, faster turning by more.
 - **Video and websites:** pages run in a hidden WebView2 browser, and its picture goes to the deck. With the extension, a
   YouTube tab sends its own picture, so the video is not played twice.
