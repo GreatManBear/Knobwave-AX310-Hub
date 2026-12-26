@@ -2,8 +2,8 @@
 # Runs the tests side by side, in Git Bash on Windows. No deck needed; nothing is played, typed or opened on the PC.
 #   tests/run.sh                everything, 2 to 3 minutes
 #   tests/run.sh lights knobs   only these: photos inbox markets apps lights rest share knobs audio discord soak settings pin stuck talk nap ha twin
-# APP=<folder> tests a finished build instead of making one. Logs and pictures of every page end up in tests/out.
-cd "$(dirname "$0")" || exit 1; out="$PWD/out"; here="$PWD"; win() { cygpath -w "$1"; }
+# APP=<folder> tests a finished build instead of making one, OUT=<folder> is where the results go. Logs and pictures of every page end up in tests/out.
+cd "$(dirname "$0")" || exit 1; out="${OUT:-$PWD/out}"; here="$PWD"; win() { cygpath -w "$1"; }
 [ $# -gt 0 ] && names=" $* " || names=" photos inbox markets apps lights rest share knobs audio discord soak settings pin stuck talk nap ha twin "
 rm -rf "$out"; mkdir -p "$out"
 if [ -z "$APP" ]; then APP="$out/app"; dotnet publish ../src -c Release -o "$APP" -v q > "$out/build.txt" 2>&1 || { grep -E "error" "$out/build.txt" | sort -u; echo "the build failed, nothing was tested"; exit 1; }; fi

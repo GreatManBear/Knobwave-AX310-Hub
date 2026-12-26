@@ -181,7 +181,7 @@ public sealed class UsbDeck : IDeck
     }
     public void Unrest()
     {
-        if (!resting) return; resting = KeepPicture = false; Send(Protocol.Display((byte)Config.Current.ScreenBrightness)); Event?.Invoke(new DeckConnected());
+        if (!resting) return; resting = KeepPicture = false; Send(Protocol.Display((byte)Config.Current.ScreenBrightness)); Send(Protocol.PanelOn); Event?.Invoke(new DeckConnected());
     }
 
     // Small commands have a thread of their own. Lights are asked for one by one, so what is sent is never out of date.
@@ -290,6 +290,7 @@ public sealed class ShotDeck : IDeck
     public void Raise(DeckEvent e) => Event?.Invoke(e);
     public void SendFrame(byte[] jpeg) { Last = jpeg; Interlocked.Increment(ref Frames); }
     public byte[]? Rested; public string RestLights = ""; public void Rest(byte[]? jpeg, string lights, byte r, byte g, byte b) => (Rested, RestLights) = (jpeg, lights); public void Unrest() => RestLights = "";
-    public volatile int Level; public void Send(byte[] feature) { if (feature[1] == 1 && feature[2] == 0x0A) Level = feature[3]; }
+    /// What the eye sees: 255 is a panel that is off, and like on the real deck a brightness does not switch it on.
+    public volatile int Level; int set; public void Send(byte[] feature) { if (feature[1] != 1 || feature[2] != 0x0A) return; int v = feature[3]; if (v is not 0xFF and not 0xAA) set = v; if (v is 0xFF or 0xAA || Level != 0xFF) Level = v == 0xFF ? v : set; }
     public void Dispose() { }
 }

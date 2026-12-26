@@ -25,7 +25,7 @@ sealed class Rest
 
     public const double Soft = 3, Down = .6, Up = .12, Awake = 60;
     bool screensOff, night; double offSince, looked = -1, watched = -1e9; /// When a video last ran on the PC or the deck.
-    public double Watched => watched; public Shade Now { get; private set; } double level = -1, stepAt; int told = -1;
+    public double Watched => watched; public Shade Now { get; private set; } double level = -1, stepAt; int told = -1; bool panelOff;
     /// The part of the usual brightness that is left, for the lights.
     public double Lights => Now switch { Shade.Bright => 1, Shade.Dim => Away ? Config.Current.DimToPercent / 100.0 : 1, _ => 0 };
     /// Nobody at the PC either, while dimmed.
@@ -64,6 +64,6 @@ sealed class Rest
     {
         if (told == Goal) { stepAt = 0; return; } if (level < 0) level = Full; double dt = stepAt == 0 ? .025 : Math.Min(.05, now - stepAt); stepAt = now; double to = Now == Shade.Dark ? Least : Goal;
         level = level > to ? Math.Max(to, level - dt * (Now == Shade.Dim ? Math.Max(5, Full - Goal) / Soft : 100 / Down)) : Math.Min(to, level + dt * 100 / Up); int next = level == to ? Goal : (int)level;
-        if (next != told) send(Protocol.Display((byte)(told = next)));
+        if (next == told) return; send(Protocol.Display((byte)(told = next))); if (next == Off) panelOff = true; else if (panelOff) { panelOff = false; send(Protocol.PanelOn); }
     }
 }

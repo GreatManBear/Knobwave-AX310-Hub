@@ -45,8 +45,9 @@ static class Protocol
     static byte[] Serial => Command(0x81, 0xA0, 0, 1);
     static byte[] Commit { get { var b = new byte[65]; b[1] = 0xFE; b[3] = 5; b[4] = 0xB2; b[5] = 0xB7; return b; } }
 
-    /// 25..100, or 0xFF to switch the panel off.
+    /// 25..100, or 0xFF to switch the panel off. A level does not switch it on again: only PanelOn does, or a touch.
     public static byte[] Display(byte level) => Command(0x01, 0x0A, level, 0);
+    public static byte[] PanelOn => Display(0xAA);
 
     // The deck has 96 lights: a strip of 32, six rings of ten, four buttons. Register 0xC0 sets lights directly and 0xE0 feeds
     // the deck's own wave. Each holds one order at a time and clears a bit once it has taken it, usually after 10 ms and
@@ -81,7 +82,7 @@ static class Protocol
     public static IEnumerable<byte[]> LightsOff() => [Wave(false, 32, 1, 0, StripLight(0), 0, 0, 0), AllRings(0, 0, 0), Block(0, 96, Steady, 0, 0, 0, 0)];
 
     /// The orders for a deck that is left alone. The colour of the rings comes last: the deck falls back on it when the USB signal goes.
-    public static IEnumerable<byte[]> Leaving(bool picture, string lights, byte r, byte g, byte b) => [.. lights == "keep" ? [] : LightsOff(), .. lights == "colour" ? new[] { AllRings(r, g, b) } : [], Display(picture ? (byte)35 : (byte)0xFF)];
+    public static IEnumerable<byte[]> Leaving(bool picture, string lights, byte r, byte g, byte b) => [.. lights == "keep" ? [] : LightsOff(), .. lights == "colour" ? new[] { AllRings(r, g, b) } : [], .. picture ? new[] { Display(35), PanelOn } : [Display(0xFF)]];
 
     /// The deck stores its settings for the next power-on. It clears the register when it has.
     public const byte Keep = 0x0F; public static byte[] Save => Set(Keep, 2);
@@ -100,7 +101,7 @@ static class Protocol
         yield return Serial; yield return Identity; yield return Commit;
         yield return Command(0x01, 0x09, 0x02, 0);
         yield return Command(0x01, 0xA0, 0x00, 4);
-        yield return Display(0xAA);
+        yield return PanelOn;
         yield return Set(0x11, 0, 0, 0);
         yield return Command(0x01, 0x03, 0x01, 0);
         yield return Identity; yield return Commit;
