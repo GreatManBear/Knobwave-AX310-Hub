@@ -19,6 +19,8 @@ app makes it usable without the original one.
 - **Hub:** weather, headlines, market prices, and your own RSS feeds and websites.
 - **Home and Security:** devices, cameras and locks from Google Home or Home Assistant. A doorbell in Home
   Assistant opens its camera on the deck.
+- **Inbox:** new mail from Outlook, Thunderbird and others, messages and alerts. It shows what Windows' notifications
+  show, so no account is needed. Off until you turn it on.
 - **PC:** load, temperatures, power plans.
 - **Apps:** tiles for programs, shortcuts, sounds and timers.
 - **Macros:** several keys, texts, waits and actions in a row, once or repeated, on a button or a tile. Keys are sent
@@ -41,6 +43,8 @@ shows; click a button or knob in it to set it.
 
 ![The settings window](docs/settings.png)
 
+Hold a tab on the deck to move or hide it. Tap the clock for music, brightness, timers and the screen saver.
+
 For YouTube in Chrome or Edge, add the browser extension: tray menu > **Install the Chrome button**. It lets the deck show
 the video that is already playing. Reload it in `chrome://extensions` after an update.
 
@@ -51,7 +55,7 @@ the video that is already playing. Reload it in `chrome://extensions` after an u
 | Knobs | Turn for volume, push to mute | |
 | Top left | Mixer, next apps | Mute microphone |
 | Top right | Video | Watch your PC's video here |
-| Bottom left | Hub, then the next tab | Clock |
+| Bottom left | Hub, then the next tab | Quick panel |
 | Bottom right | Play / pause | Next track |
 
 ## How it works
@@ -94,8 +98,9 @@ debugging tools.
 
 - No data is collected. The app only talks to the services you use, and once a day asks GitHub for the newest version
   number. Settings > General switches that off.
+- Notifications are read only while the Inbox is on. They are not saved or sent anywhere.
 - Lock PINs are not saved. A lock shows as unlocked only after the lock reports it.
-- Weather uses the PC's location if Windows allows it, rounded to about 10 km and sent only to Open-Meteo. Set `city` in
-  `config.json` to change it, or `"off"` to turn it off.
+- Weather uses the PC's location if Windows allows it, rounded to about 10 km and sent only to Open-Meteo. Set your city in the
+  settings under Hub to change it, or type `off` to turn it off.
 
 MIT licence, see [NOTICE.md](NOTICE.md) for credits. Not affiliated with AVerMedia.

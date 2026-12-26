@@ -37,7 +37,12 @@ sealed class HubPage(Engine e) : Page(e)
     {
         string city = Config.Current.City.Trim(), note = E.Data.WeatherNote; c.Box(Weather, Draw.Panel); c.Label(DateTime.Now.ToString("dddd"), 28, 98, 22, Draw.Text, true, max: 226); c.Label(DateTime.Now.ToString("MMMM d"), 28, 126, 18, Draw.Dim, max: 226);
         if (note != "") c.Wrapped(note, 28, 250, 17, Draw.Dim, 226, 5, 23);
-        else { c.Label(E.Data.Temperature is double t ? Local.Degrees(t) : "…", 28, 300, 64, Draw.Text, true, max: 226); c.Label(city == "" ? "Near you" : city, 28, 340, 18, Draw.Dim, max: 226); }
+        else if (E.Data.Sky is { } s)
+        {
+            WeatherArt.Draw(c, s.Code, s.Day, 206, 196, 44); c.Label(Local.Degrees(s.Now), 28, 220, 64, Draw.Text, true, max: 130); c.Label(WeatherArt.Name(s.Code, s.Day), 28, 272, 22, Draw.Text, true, max: 226);
+            c.Label($"{Local.Degrees(s.High)} / {Local.Degrees(s.Low)}" + (s.Rain >= 20 ? $"   {(WeatherArt.Snow(s.Code) || s.High <= 1 ? "snow" : "rain")} {s.Rain}%" : ""), 28, 304, 18, Draw.Dim, max: 226); c.Label(city == "" ? "Near you" : city, 28, 360, 17, Draw.Dim, max: 226);
+        }
+        else c.Label("…", 28, 220, 64, Draw.Text, true);
     }
 
     // The list fits the panel, however wide it is.

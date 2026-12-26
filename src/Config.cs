@@ -21,8 +21,18 @@ public sealed class Config
     public int ScreenBrightness { get; set; } = 100;
     /// mixer | video | hub | home | security | pc
     public string StartPage { get; set; } = "mixer";
-    /// Tabs you do not use: "home", "security", "pc", "apps". Read when the app starts.
+    /// Tabs you do not use: "home", "security", "pc", "apps". Easier on the deck: hold a tab.
     public List<string> HiddenTabs { get; set; } = [];
+    /// The tabs from left to right. Easier on the deck: hold one.
+    public List<string> TabOrder { get; set; } = [];
+    /// The Inbox tab: what Windows' notifications show (mail, messages, alerts). Read on this PC only, and only while this is on.
+    public bool Notices { get; set; }
+    /// When one arrives: text, app (says only which program) or count (only the number on the tab).
+    public string NoticeCards { get; set; } = "text";
+    /// Programs the Inbox leaves out, by the name they show.
+    public List<string> NoticesHidden { get; set; } = [];
+    /// Up to when the Inbox was looked at.
+    public DateTimeOffset NoticesSeen { get; set; }
     /// auto, google, homeassistant or both.
     public string SmartHome { get; set; } = "auto";
     /// Google Home has shown devices before, so it stays when Home Assistant joins.
@@ -99,7 +109,7 @@ public sealed class Config
     public int DimToPercent { get; set; } = 30;
     /// Dim the screen even while the PC is in use: only touching the deck counts. The lights stay as they are until nobody is there.
     public bool DimWhileInUse { get; set; }
-    /// The screen saver shows your photos and animations instead, each for this long. Empty folder name = Pictures\Knobwave.
+    /// The screen saver shows your photos and animations instead, each for this long (86400 = one a night). Empty folder name = Pictures\Knobwave.
     public bool SaverPhotos { get; set; }
     public int PhotoSeconds { get; set; } = 30;
     public string PhotoFolder { get; set; } = "";

@@ -86,7 +86,7 @@ public sealed class HubData : IDisposable
         string city = Config.Current.City.Trim(); if (city == "")
         {
             (double Lat, double Lon)? here = null; if (mayLocate) try { here = await Here(); } catch (Exception e) { if (WeatherNote == "") Log.Write("location: " + e.Message); }
-            if (here is null) { Temperature = null; Sky = null; WeatherNote = "For the weather, turn on location in Windows, or set your city in config.json from the tray icon."; return; } (lat, lon) = here.Value; placeName = "";
+            if (here is null) { Temperature = null; Sky = null; WeatherNote = "For the weather, turn on location in Windows, or set your city in the settings, under Hub."; return; } (lat, lon) = here.Value; placeName = "";
         }
         else if (city.Equals("off", StringComparison.OrdinalIgnoreCase)) { Temperature = null; Sky = null; WeatherNote = "Weather is off."; return; }
         else if (city != placeName)
