@@ -21,7 +21,7 @@ chrome.runtime.onConnect.addListener(port => {
   const line = new WebSocket(hub.replace('http', 'ws') + '/live'), early = [];
   line.onopen = () => { for (const m of early.splice(0)) line.send(m); };
   line.onmessage = e => { const m = JSON.parse(e.data); if (m.do !== 'ping') port.postMessage(m); };
-  line.onclose = () => port.disconnect();
+  line.onclose = () => { try { port.postMessage({ do: 'stop' }); } catch { } port.disconnect(); }; // Knobwave is gone: no more pictures
   port.onDisconnect.addListener(() => line.close());
   port.onMessage.addListener(m => {
     if (m.picture) { if (line.readyState === 1 && line.bufferedAmount < 300000) line.send(Uint8Array.fromBase64(m.picture)); }

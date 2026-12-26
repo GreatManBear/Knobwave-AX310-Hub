@@ -49,6 +49,18 @@ static class Draw
         if (img is not null) { c.DrawImage(img, r, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear), Fill(SKColors.White)); return; }
         c.Box(r, Raised, 10); c.Label(name.Length > 0 ? name[..1].ToUpperInvariant() : "?", r.MidX, r.MidY + r.Height * .2f, r.Height * .55f, col, true, SKTextAlign.Center);
     }
+    static readonly byte[] order = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+    [ThreadStatic] static SKPaint? grain; public static bool Grainy => Config.Current.SmoothShades;
+    /// Laid over a shade: up to 7 of 255 brighter in a fine fixed pattern. The deck keeps every 4th or 8th step of a colour, and this way the eye sees the steps between.
+    /// Weaker, or in the three colours apart, the JPEG would lose most of it.
+    public static SKPaint Grain
+    {
+        get
+        {
+            if (grain is not null) return grain; using var b = new SKBitmap(4, 4, SKColorType.Bgra8888, SKAlphaType.Opaque); for (int i = 0; i < 16; i++) { byte v = (byte)(order[i] / 2); b.SetPixel(i % 4, i / 4, new(v, v, v)); }
+            using var tile = SKShader.CreateBitmap(b, SKShaderTileMode.Repeat, SKShaderTileMode.Repeat); return grain = new() { Shader = tile, BlendMode = SKBlendMode.Plus };
+        }
+    }
     public static void Spark(this SKCanvas c, float[] v, SKRect r, SKColor col, float? min = null, float? max = null)
     {
         if (v.Length < 2) return; float lo = min ?? v.Min(), hi = max ?? v.Max(); if (hi - lo < 1e-9f) hi = lo + 1;
@@ -56,7 +68,7 @@ static class Draw
         using (var area = new SKPath(b.Path))
         {
             area.LineTo(r.Right, r.Bottom); area.LineTo(r.Left, r.Bottom); area.Close();
-            using var fade = SKShader.CreateLinearGradient(new SKPoint(0, r.Top), new SKPoint(0, r.Bottom), [col.WithAlpha(0x50), col.WithAlpha(0)], SKShaderTileMode.Clamp); var f = Fill(col.WithAlpha(255)); f.Shader = fade; c.DrawPath(area, f);
+            using var fade = SKShader.CreateLinearGradient(new SKPoint(0, r.Top), new SKPoint(0, r.Bottom), [col.WithAlpha(0x50), col.WithAlpha(0)], SKShaderTileMode.Clamp); var f = Fill(col.WithAlpha(255)); f.Shader = fade; c.DrawPath(area, f); if (Grainy) c.DrawPath(area, Grain);
         }
         var p = Fill(col); p.Style = SKPaintStyle.Stroke; p.StrokeWidth = 2; p.StrokeJoin = SKStrokeJoin.Round; c.DrawPath(b.Path, p);
     }

@@ -38,7 +38,7 @@ sealed class LightsPage(Engine e) : Page(e)
         else if (now == "Leave as is") c.Wrapped("The strip keeps whatever it was last told.", 24, 262, 18, Draw.Dim, 740, 2, 24);
         if (LightShow.Moves(now) && now != "Music") Slider(c, Speed, "Speed", g.LightSpeed.ToString(), (g.LightSpeed - 1) / 9f);
         if (now is not ("Off" or "Windows" or "Leave as is")) Slider(c, Bright, "Brightness, all lights", $"{g.LightBrightness}%", (g.LightBrightness - 10) / 90f);
-        if (zone == 0) Switch(c, "Turn the strip red while the mic is muted", g.RedWhenMuted);
+        if (zone == 0) Switch(c, "Turn the strip red while the mic is muted", g.RedWhenMuted); if (zone == 2) Switch(c, "Light up by itself when the deck powers on", g.StartLights);
     }
     static int Dimmed(Config g) => Math.Max(25, g.ScreenBrightness * g.DimToPercent / 100); // the deck goes no lower than 25
     void Display(SKCanvas c)
@@ -84,6 +84,7 @@ sealed class LightsPage(Engine e) : Page(e)
             for (int i = 0; i < Effects.Length; i++) if (Effect(i).Contains(t.X, t.Y)) { if (zone == 0) g.LightStrip = Effects[i]; else if (zone == 1) g.ButtonLights = Effects[i]; else g.RingLights = Effects[i]; }
             if (LightShow.HasColour(Now)) for (int i = 0; i < colours.Length; i++) if (Swatch(i).Contains(t.X, t.Y)) { if (zone == 0) g.StripColour = colours[i]; else if (zone == 1) g.ButtonColour = colours[i]; else g.RingColour = colours[i]; }
             if (zone == 0 && Red.Contains(t.X, t.Y)) g.RedWhenMuted = !g.RedWhenMuted;
+            if (zone == 2 && Red.Contains(t.X, t.Y)) { g.StartLights = !g.StartLights; var s = Themes.Start; Task.Run(() => E.Deck.StartLights(s.Red, s.Green, s.Blue)); }
         }
         Config.Save(); E.Lights();
     }
@@ -98,15 +99,15 @@ sealed class TuningPage(Engine e) : Page(e)
     public override void Enter() { was = Config.Current.MaxFps; wasSteady = Config.Current.SteadyPictures; rate = was; kept = false; Config.Current.SteadyPictures = true; }
     public override void Leave() { if (!kept) { Config.Current.MaxFps = was; Config.Current.SteadyPictures = wasSteady; } }
     public override bool Tick() => true;
-    static SKRect Button(int i) => SKRect.Create(24 + i * 191, 408, 179, 56);
+    static SKRect Button(int i) => SKRect.Create(24 + i * 191, 408, 179, 56); static readonly SKRect More = new(250, 200, 550, 256);
     public override void Paint(SKCanvas c)
     {
         step = (step + 14) % 200; c.Clear(new SKColor(0x20, 0x22, 0x26)); for (int x = step - 200; x < 800; x += 200) c.DrawRect(x, 0, 70, 480, Draw.Fill(new SKColor(0xD8, 0xD4, 0xCC)));
         c.Box(new SKRect(90, 24, 710, 166), new SKColor(0x12, 0x14, 0x17), 16); c.Label($"{rate:0.00} pictures a second", 400, 62, 24, Draw.Text, true, SKTextAlign.Center);
         c.Label("Knobs 1 and 2: turn until the break in the bars stands still", 400, 96, 18, Draw.Text, false, SKTextAlign.Center); c.Label("Knob 3: then move the break off the edge", 400, 122, 18, Draw.Text, false, SKTextAlign.Center); c.Label("Knob 1 is coarse, knob 2 is fine", 400, 150, 16, Draw.Dim, false, SKTextAlign.Center);
+        c.Box(More, Draw.Raised); c.Label("Compare text and shades", More.MidX, More.MidY + 7, 19, Draw.Text, true, SKTextAlign.Center);
         string[] b = ["Keep", "Cancel", "Usual 30", "Calm 20"]; for (int i = 0; i < 4; i++) { var r = Button(i); c.Box(r, i == 0 ? Draw.Accent : Draw.Raised); c.Label(b[i], r.MidX, r.MidY + 7, 19, i == 0 ? Draw.OnAccent : Draw.Text, true, SKTextAlign.Center); }
     }
-    public override bool Turns => true;
     public override bool Knob(int knob, int delta)
     {
         if (knob > 2) return false; if (knob == 2) { E.Nudge(delta * .0008); return true; }
@@ -114,7 +115,50 @@ sealed class TuningPage(Engine e) : Page(e)
     }
     public override void Touch(TouchEvent t)
     {
-        if (t.Phase != TouchPhase.Down || t.Y < 396) return; int i = Math.Clamp((t.X - 18) / 191, 0, 3);
+        if (t.Phase == TouchPhase.Down && More.Contains(t.X, t.Y)) { E.OpenCompare(); return; } if (t.Phase != TouchPhase.Down || t.Y < 396) return; int i = Math.Clamp((t.X - 18) / 191, 0, 3);
         if (i != 1) { kept = true; if (i > 1) { Config.Current.MaxFps = i == 2 ? 30 : 20; Config.Current.SteadyPictures = false; } Config.Save(); } E.Back();
+    }
+}
+
+/// The same small coloured text and dark shades, compressed in four ways: whether one looks better on the deck only an eye can tell.
+/// The bar keeps pictures moving, so the line at the top says how long the deck takes for each.
+sealed class ComparePage(Engine e) : Page(e)
+{
+    public override string Name => "Compare pictures"; public override bool FullScreen => true; public override int WaitMs => 10;
+    static readonly string[] names = ["Usual", "Sharper text", "Smoother shades", "Both"]; const double Most = 12;
+    bool sharp, smooth, kept; int at, step; double since, asked; string pace = "";
+    static readonly (string Name, string Value, SKColor Colour)[] rows = [("AMD", "214.37  +1.24%", Draw.Up), ("USD / CAD", "1.3812  -0.31%", Draw.Down), ("Office light", "On, 60%", new(0x5A, 0xB4, 0xFF)), ("Front door", "Locked", new(0xC8, 0x8C, 0xFF)), ("Driveway", "Motion 2 min ago", new(0xFF, 0xB0, 0x40))];
+    public override void Enter() { var g = Config.Current; sharp = g.SharpColours; smooth = g.SmoothShades; at = (sharp ? 1 : 0) + (smooth ? 2 : 0); kept = false; since = asked = Environment.TickCount64 / 1000.0; pace = ""; E.Pace.Take(); }
+    public override void Leave() { Say(); if (!kept) { Config.Current.SharpColours = sharp; Config.Current.SmoothShades = smooth; } }
+    void Say() { if (pace != "") Log.Write($"compare, {names[at]}: {pace}"); pace = ""; }
+    void Choose(int i) { Say(); at = i; Config.Current.SharpColours = (i & 1) != 0; Config.Current.SmoothShades = i > 1; E.Pace.Take(); since = Environment.TickCount64 / 1000.0; }
+    public override bool Tick()
+    {
+        double now = Environment.TickCount64 / 1000.0; if (now - since >= 2) { since = now; pace = $"{E.Pace.Take()}, {E.Bytes / 1000} KB"; }
+        if (at != 0 && now - asked > Most) Choose(0); return true; // nobody touched it: perhaps the deck cannot show it at all
+    }
+    static SKRect Button(int i) => SKRect.Create(24 + i * 191, 412, 179, 52); static readonly SKRect Keep = new(560, 14, 716, 58);
+    public override void Paint(SKCanvas c)
+    {
+        c.Clear(Draw.Bg); c.Glyph(Icons.Close, 756, 36, 24, Draw.Text); c.Box(Keep, Draw.Raised); c.Label("Keep this", Keep.MidX, Keep.MidY + 6, 18, Draw.Text, true, SKTextAlign.Center);
+        c.Label(names[at], 24, 40, 24, Draw.Text, true); c.Label(!pace.Contains("transfer") ? "Measuring" : $"{pace.Split(',')[0]}, {pace[(pace.IndexOf("transfer") + 9)..].Split(" (")[0]} each, {E.Bytes / 1000} KB", 24, 66, 15, Draw.Dim);
+        for (int i = 0; i < rows.Length; i++)
+        {
+            float y = 84 + i * 58; c.Box(new(24, y, 392, y + 50), Draw.Panel); c.Label(rows[i].Name, 38, y + 21, 15, rows[i].Colour, true); c.Label(rows[i].Value, 38, y + 41, 14, rows[i].Colour);
+            c.Box(new(262, y + 9, 380, y + 41), rows[i].Colour, 8); c.Label("Red on it", 321, y + 30, 15, new(0xB0, 0x10, 0x20), true, SKTextAlign.Center);
+        }
+        Shade(c, new(408, 84, 776, 222), new(0x0A, 0x0C, 0x12), new(0x2C, 0x5A, 0x72)); Shade(c, new(408, 236, 776, 374), new(0x20, 0x20, 0x28), new(0x60, 0x3A, 0x30));
+        step = (step + 6) % 752; c.DrawRect(24, 388, 752, 8, Draw.Fill(Draw.Panel)); c.DrawRect(24 + Math.Min(step, 692), 388, 60, 8, Draw.Fill(Draw.Accent));
+        for (int i = 0; i < 4; i++) { var r = Button(i); c.Box(r, i == at ? Draw.Accent : Draw.Raised); c.Label(names[i], r.MidX, r.MidY + 7, 18, i == at ? Draw.OnAccent : Draw.Text, true, SKTextAlign.Center); }
+    }
+    static void Shade(SKCanvas c, SKRect r, SKColor a, SKColor b)
+    {
+        using var s = SKShader.CreateLinearGradient(new(r.Left, r.Top), new(r.Right, r.Bottom), [a, b], SKShaderTileMode.Clamp); var p = Draw.Fill(SKColors.White); p.Shader = s; c.DrawRect(r, p); p.Shader = null; if (Draw.Grainy) c.DrawRect(r, Draw.Grain);
+    }
+    public override void Touch(TouchEvent t)
+    {
+        if (t.Phase != TouchPhase.Down) return; asked = Environment.TickCount64 / 1000.0; if (t.X > 725 && t.Y < 72) { E.Back(); return; }
+        if (Keep.Contains(t.X, t.Y)) { kept = true; Config.Save(); E.Toast(names[at] + ", kept"); E.Back(); return; }
+        if (t.Y >= 400) Choose(Math.Clamp((t.X - 18) / 191, 0, 3));
     }
 }

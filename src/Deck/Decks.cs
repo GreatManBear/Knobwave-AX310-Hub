@@ -16,6 +16,10 @@ public interface IDeck : IDisposable
     void Relight() { }
     /// Where each of the six knobs should stand, 0 to 20; -1 is any place.
     int[] Knobs { get => []; set { } }
+    /// True while nobody is looking: then all of them may be set.
+    bool Align { get => false; set { } }
+    /// Has the deck light its rings in this colour by itself when it powers on. Black for none.
+    void StartLights(byte r, byte g, byte b) { }
     /// Leaves this picture up, dimmed and with the lights off, and ignores everything else until Unrest.
     void Rest(byte[] jpeg) { }
     void Unrest() { }
@@ -108,7 +112,26 @@ public sealed class UsbDeck : IDeck
 
     /// Where each knob should stand, 0 to 20, or -1.
     public int[] Knobs { get; set; } = [-1, -1, -1, -1, -1, -1];
-    void PlaceKnobs() { if (decoder.Due(Knobs, Environment.TickCount64) is not { } six) return; lock (write) { if (stream is null) return; stream.SetFeature(Protocol.KnobLevels(six)); } Log.Write("knobs placed: " + string.Join(' ', six)); Event?.Invoke(new RingsPainted()); }
+    public bool Align { get; set; }
+    void PlaceKnobs() { if (decoder.Due(Knobs, Environment.TickCount64, Align) is not { } six) return; lock (write) { if (stream is null) return; stream.SetFeature(Protocol.KnobLevels(six)); } Log.Write("knobs placed: " + string.Join(' ', six)); Event?.Invoke(new RingsPainted()); }
+
+    public void StartLights(byte r, byte g, byte b)
+    {
+        if (!Connected) return;
+        try
+        {
+            using var timer = new Ui.PreciseTimer(); bool kept = false;
+            lock (giving) // no other light order in between: the deck would store that colour
+            {
+                Give(Protocol.StartColour(r, g, b), timer); if (Read(0xC3, 3) is not { } c || !c.AsSpan().SequenceEqual([r, g, b])) { Log.Write("start lights: the deck did not take the colour, nothing saved"); return; }
+                lock (write) { if (stream is null) return; stream.SetFeature(Protocol.Save); }
+                for (int i = 0; i < 20 && !kept; i++) { Thread.Sleep(30); kept = Read(Protocol.Keep, 1) is [0]; }
+                Give(Protocol.StartColour(0, 0, 0), timer); // for now: when the PC goes off, the rings should too
+            }
+            Log.Write(kept ? $"start lights: saved on the deck, {r:X2}{g:X2}{b:X2}" : "start lights: the deck did not confirm");
+        }
+        catch (Exception e) { Log.Write("start lights: " + e.Message); }
+    }
 
     // PC sound turned down inside the deck by a knob comes back a step at a time, so nothing is suddenly loud.
     byte[]? raise; long raised;
@@ -142,7 +165,7 @@ public sealed class UsbDeck : IDeck
     }
     void Put(byte[] jpeg)
     {
-        try { foreach (var c in Protocol.Chunks(jpeg)) lock (write) { if (stream is null) return; stream.Write(c); } }
+        Data.Traffic.Add("pictures to the deck", jpeg.Length); try { foreach (var c in Protocol.Chunks(jpeg)) lock (write) { if (stream is null) return; stream.Write(c); } }
         catch (Exception e) { Log.Write("frame dropped: " + e.Message); Thread.Sleep(100); }
     }
 
@@ -262,7 +285,7 @@ public sealed class ShotDeck : IDeck
     public event Action<DeckEvent>? Event;
     public bool Connected => true;
     public string Status => "Screenshots";
-    public volatile byte[]? Last; public int Frames; public int[] Knobs { get; set; } = []; public DeckSound? Sound { get; private set; } = new(17, 17, 30); public void SetSound(DeckLevel l, int v) => Sound = Sound!.With(l, v);
+    public volatile byte[]? Last; public int Frames; public int[] Knobs { get; set; } = []; public string Start = ""; public void StartLights(byte r, byte g, byte b) => Start += $"{r:X2}{g:X2}{b:X2} "; public DeckSound? Sound { get; private set; } = new(17, 17, 30); public void SetSound(DeckLevel l, int v) => Sound = Sound!.With(l, v);
     public void Raise(DeckEvent e) => Event?.Invoke(e);
     public void SendFrame(byte[] jpeg) { Last = jpeg; Interlocked.Increment(ref Frames); }
     public volatile int Level; public void Send(byte[] feature) { if (feature[1] == 1 && feature[2] == 0x0A) Level = feature[3]; }

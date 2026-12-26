@@ -46,7 +46,7 @@ public sealed class ChromeLink : IDisposable
         }
         catch (Exception e) { Log.Write("tab line: " + e.Message); }
     }
-    static bool Known(HttpListenerRequest r) => r.Headers["Origin"] == "chrome-extension://" + ExtensionId;
+    static bool Known(HttpListenerRequest r) => r.IsLocal && r.Headers["Origin"] == "chrome-extension://" + ExtensionId;
     /// The tab that plays this address, if it can send its picture itself; without an address, any that plays.
     public TabVideo? Tab(string? url) => tabs.Values.FirstOrDefault(t => t.Here && (url is null ? t.Playing : t.Url == url || WebPlayer.Id(t.Url) is { Length: > 0 } x && x == WebPlayer.Id(url)));
 

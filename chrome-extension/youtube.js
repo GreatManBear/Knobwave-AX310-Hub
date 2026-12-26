@@ -2,13 +2,24 @@
 const video = () => document.querySelector('#movie_player video');
 // Where YouTube's own volume slider stands, 0 to 1.
 const volume = () => { const p = document.querySelector('.ytp-volume-panel')?.getAttribute('aria-valuenow'); return p == null ? undefined : p / 100; };
-const title = () => document.title.replace(/^\(\d+\) /, '').replace(/ - YouTube$/, '');
-const watching = () => location.pathname === '/watch' || location.pathname.startsWith('/shorts/');
+const own = () => location.pathname === '/watch' || location.pathname.startsWith('/shorts/');
+// In YouTube's small player a video goes on while the page around it is another one. Closed, that player is still there but takes no room.
+const small = () => { const v = video(); return !own() && !!v && v.readyState > 0 && (!v.paused || v.getClientRects().length > 0); };
+const watching = () => own() || small();
+// The page's address and title are the video's own only on its own page; elsewhere the player knows them.
+let before = { url: '', title: '' };
+const pageTitle = () => document.title.replace(/^\(\d+\) /, '').replace(/ - YouTube$/, '');
+const titleLink = () => document.querySelector('#movie_player .ytp-title-link');
+function address() {
+  if (own()) return location.href; const a = titleLink()?.href, id = document.querySelector('ytd-watch-flexy[video-id]')?.getAttribute('video-id');
+  return a && /[?&]v=[\w-]/.test(a) ? a : id ? 'https://www.youtube.com/watch?v=' + id : before.url || location.href;
+}
+const title = () => own() ? pageTitle() : navigator.mediaSession?.metadata?.title || titleLink()?.textContent.trim() || before.title || pageTitle();
 const send = (path, body) => chrome.runtime.sendMessage({ path, body }).catch(() => false);
 
 async function playOnDeck() {
   const v = video(); if (!watching()) return false;
-  const ok = await send('/play', { url: location.href, title: title(), time: v ? v.currentTime : 0, volume: volume(), share: true });
+  const ok = await send('/play', { url: address(), title: title(), time: v ? v.currentTime : 0, volume: volume(), share: true });
   if (!ok) flash('Knobwave is not running');
   return ok;
 }
@@ -30,8 +41,9 @@ function addButton() {
 let last = '';
 function report(gone) {
   const v = video(), playing = !gone && watching() && v && !v.paused && document.querySelector('.ad-showing') === null;
-  const key = playing ? location.href + Math.round(v.currentTime / 5) + '/' + volume() : ''; if (key === last) return; last = key;
-  send('/now', playing ? { url: location.href, title: title(), time: v.currentTime, playing: true, volume: volume() } : {});
+  const key = playing ? address() + Math.round(v.currentTime / 5) + '/' + volume() : ''; if (key === last) return; last = key;
+  if (playing && own()) before = { url: location.href, title: title() };
+  send('/now', playing ? { url: address(), title: title(), time: v.currentTime, playing: true, volume: volume() } : {});
 }
 
 // ---- The line to Knobwave. It is open while a video plays; the picture is only sent while the deck shows it.
@@ -43,7 +55,7 @@ function link() {
 }
 function tell() {
   if (!port) return; const v = video(); told = performance.now();
-  port.postMessage({ id, url: location.href, title: title(), video: !!v && watching(), time: v?.currentTime ?? 0, duration: Number.isFinite(v?.duration) ? v.duration : 0, playing: !!v && !v.paused, rate: v?.playbackRate ?? 1, captions: captions()?.getAttribute('aria-pressed') === 'true' });
+  port.postMessage({ id, url: address(), title: title(), video: !!v && watching(), time: v?.currentTime ?? 0, duration: Number.isFinite(v?.duration) ? v.duration : 0, playing: !!v && !v.paused, rate: v?.playbackRate ?? 1, captions: captions()?.getAttribute('aria-pressed') === 'true' });
 }
 const captions = () => document.querySelector('.ytp-subtitles-button');
 function order(m) {
@@ -65,7 +77,8 @@ function show(picture, w, h) {
   const k = Math.min(800 / w, 480 / h); pen.fillRect(0, 0, 800, 480); pen.drawImage(picture, (800 - w * k) / 2, (480 - h * k) / 2, w * k, h * k); subtitles();
   pictured = performance.now();
   // toDataURL and not convertToBlob: that one is held back to one a second once the tab has been hidden for ten (measured 2026-12-24).
-  port?.postMessage({ picture: canvas.toDataURL('image/jpeg', quality).slice(23) });
+  let q = quality, file; do file = canvas.toDataURL('image/jpeg', q).slice(23); while (file.length > 266000 && (q -= .15) > .2); // the deck takes 200,000 bytes at most
+  port?.postMessage({ picture: file });
 }
 // Subtitles lie over the video in the page, so they are written again.
 function subtitles() {
@@ -91,18 +104,19 @@ async function grab() {
   } catch (e) { release(); port?.postMessage({ fail: String(e) }); }
 }
 
+function look() { addButton(); report(false); const v = video(); if (watching() && v && !v.paused) link(); tell(); }
 for (const e of ['playing', 'pause', 'seeked', 'ended', 'volumechange', 'ratechange']) document.addEventListener(e, () => {
-  addButton(); report(false); const v = video(); if (watching() && v && !v.paused) link(); tell();
+  look(); const v = video(); if (v?.paused && !own()) setTimeout(tell, 700); // was the small player closed?
   if (live) if (!grabbing || grabbing.v !== v) grab(); else if (v?.paused) grabbing.still();
 }, true);
 // The next video comes into the same player. The stream of the old one does not end then, it only falls silent (2026-12-24).
-document.addEventListener('emptied', e => { if (e.target === grabbing?.v) release(); }, true);
+document.addEventListener('emptied', e => { if (e.target === grabbing?.v) release(); setTimeout(tell, 700); }, true);
 document.addEventListener('loadeddata', () => { if (live && !grabbing) grab(); tell(); }, true);
 document.addEventListener('timeupdate', e => {
   if (performance.now() - told > 12000) { link(); tell(); report(false); }
   if (live && e.target === video() && !e.target.paused && performance.now() - pictured > 1500) grab(); // whatever the reason: it plays and no picture comes
 }, true);
-document.addEventListener('yt-navigate-finish', () => { addButton(); report(false); tell(); });
+document.addEventListener('yt-navigate-finish', look);
 window.addEventListener('pagehide', () => { report(true); port?.disconnect(); port = null; live = 0; });
 chrome.runtime.onMessage.addListener((m, _, reply) => { if (m === 'play-on-deck') { if (!watching()) { reply(null); return; } playOnDeck().then(reply); return true; } });
 addButton();

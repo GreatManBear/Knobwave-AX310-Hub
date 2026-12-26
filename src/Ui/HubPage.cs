@@ -10,8 +10,9 @@ sealed class HubPage(Engine e) : Page(e)
     static readonly SKRect Weather = new(12, 64, 270, 384), Mkt = new(282, 64, 788, 384), News = new(12, 396, 788, 468);
 
     public override void Enter() { E.Data.Wanted = true; seen = -1; stock.Close(); news.Close(); rotated = Engine.Now; }
-    public override void Leave() => E.Data.Wanted = false;
-    public override int WaitMs => news.Open ? news.Moving ? 12 : 60000 : stock.Open ? 60000 : Math.Max(50, (int)((rotated + 9.02 - Engine.Now) * 1000));
+    public override void Leave() { news.Leave(); E.Data.Wanted = false; }
+    public override bool FullScreen => news.Open && news.Browsing; public void ShowDeals() { stock.Close(); news.Close(); news.Show(true); E.Redraw(); }
+    public override int WaitMs => news.Open ? news.WaitMs : stock.Open ? 60000 : Math.Max(50, (int)((rotated + 9.02 - Engine.Now) * 1000));
     public override bool Tick()
     {
         if (news.Open) return news.Tick(); if (stock.Open) return stock.Tick(); bool c = seen != E.Data.Version; seen = E.Data.Version;
@@ -58,7 +59,7 @@ sealed class HubPage(Engine e) : Page(e)
             else if (mine == Trading.Closed && phase != Trading.Closed) c.Label("closed", right, y + 35, 13, Draw.Dim, false, SKTextAlign.Right);
         }
     }
-    public override bool Reselect() { bool was = news.Open || stock.Open; news.Close(); stock.Close(); E.Redraw(); return was; }
+    public override bool Reselect() { if (news.Open && news.Browsing) { news.Back(); return true; } bool was = news.Open || stock.Open; news.Close(); stock.Close(); E.Redraw(); return was; }
     public override void Touch(TouchEvent t)
     {
         if (news.Open) { news.Touch(t); return; } if (stock.Open) { stock.Touch(t); return; } if (t.Phase != TouchPhase.Down) return;

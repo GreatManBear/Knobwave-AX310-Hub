@@ -9,12 +9,12 @@ public sealed record Weather(double Now, int Code, bool Day, double High, double
 /// if they went stale meanwhile. A failed refresh keeps the last good value.
 public sealed class HubData : IDisposable
 {
-    public volatile IReadOnlyList<Quote> Watch = []; public volatile IReadOnlyList<Headline> News = [];
+    public volatile IReadOnlyList<Quote> Watch = []; public volatile IReadOnlyList<Headline> News = [], Deals = [];
     public volatile object? Temperature;
     public volatile Weather? Sky;
     public volatile int Version; public event Action? Changed;
 
-    public static readonly HttpClient Http = new(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All }) { Timeout = TimeSpan.FromSeconds(20) };
+    public static readonly HttpClient Http = new(new SocketsHttpHandler { AutomaticDecompression = DecompressionMethods.All, ConnectCallback = Traffic.Connect, PooledConnectionIdleTimeout = TimeSpan.FromSeconds(20) }) { Timeout = TimeSpan.FromSeconds(20) };
     static HttpClient http => Http;
     public IEnumerable<Quote> Quotes => Watch;
     readonly CancellationTokenSource cts = new(); volatile TaskCompletionSource wanted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -24,38 +24,51 @@ public sealed class HubData : IDisposable
     {
         mayLocate = signedIn; http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
         if (!signedIn) { _ = Loop("quotes", RefreshQuotes, () => TimeSpan.FromMinutes(5), true); _ = Loop("weather", RefreshWeather, () => TimeSpan.FromMinutes(30), false); return; }
-        _ = Loop("quotes", RefreshQuotes, () => TimeSpan.FromSeconds(Quotes.Any() && Quotes.All(q => q.Phase(DateTimeOffset.Now) == Trading.Closed) ? 300 : Config.Current.QuoteRefreshSeconds), true);
-        _ = Loop("news", RefreshNews, () => TimeSpan.FromMinutes(Config.Current.NewsRefreshMinutes), true);
+        if (Environment.GetEnvironmentVariable("AX310_TEST") is null) _ = Updates.Daily(cts.Token);
+        _ = Loop("quotes", RefreshQuotes, () => TimeSpan.FromSeconds(Quotes.Any() && Quotes.All(q => q.Phase(DateTimeOffset.Now) == Trading.Closed) ? 300 : Passing ? Math.Max(300, Config.Current.QuoteRefreshSeconds) : Config.Current.QuoteRefreshSeconds), true); _ = Traffic.Tell(cts.Token);
+        // for the lines about big moves, also while no page shows prices: every 5 minutes, every half hour while all is closed
+        int round = 0; _ = Loop("price watch", () => Config.Current.PriceAlertPercent <= 0 || wanted.Task.IsCompleted || round++ % 6 != 0 && Watch.All(q => q.Phase(DateTimeOffset.Now) == Trading.Closed) ? Task.CompletedTask : RefreshQuotes(), () => TimeSpan.FromMinutes(5), false);
+        _ = Loop("news", RefreshNews, () => TimeSpan.FromMinutes(Passing ? Math.Max(15, Config.Current.NewsRefreshMinutes) : Config.Current.NewsRefreshMinutes), true);
         _ = Loop("weather", RefreshWeather, () => TimeSpan.FromMinutes(30), false);
     }
     public void Dispose() => cts.Cancel();
     /// Set by the page that shows this data.
     public bool Wanted { set { if (value) wanted.TrySetResult(); else if (wanted.Task.IsCompleted) wanted = new(TaskCreationOptions.RunContinuationsAsynchronously); } }
+    /// Only the screen saver shows it: prices every 5 minutes and headlines every 15 do. A page that opens has what it needs at once.
+    public bool Passing { get => passing; set { if (passing == value) return; passing = value; if (!value) Interlocked.Exchange(ref hurry, new(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult(); } }
+    volatile bool passing; TaskCompletionSource hurry = new(TaskCreationOptions.RunContinuationsAsynchronously);
     void Bump() { Version++; Changed?.Invoke(); }
 
-    Task Loop(string name, Func<Task> work, Func<TimeSpan> every, bool onlyWhenWanted) => Task.Run(async () =>
+    internal Task Loop(string name, Func<Task> work, Func<TimeSpan> every, bool onlyWhenWanted) => Task.Run(async () =>
     {
         string lastError = "";
         while (!cts.IsCancellationRequested)
         {
-            var wait = every();
+            long began = Environment.TickCount64; var most = TimeSpan.MaxValue;
             try
             {
-                if (onlyWhenWanted) await wanted.Task.WaitAsync(cts.Token);
+                if (onlyWhenWanted) await wanted.Task.WaitAsync(cts.Token); began = Environment.TickCount64;
                 await work(); lastError = ""; Bump();
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested) { return; }
-            catch (Exception e) { if (e.Message != lastError) Log.Write($"{name}: {lastError = e.Message}"); if (wait > TimeSpan.FromMinutes(1)) wait = TimeSpan.FromMinutes(1); }
-            try { await Task.Delay(wait, cts.Token); } catch (OperationCanceledException) { return; }
+            catch (Exception e) { if (e.Message != lastError) Log.Write($"{name}: {lastError = e.Message}"); most = TimeSpan.FromMinutes(1); }
+            while (true)
+            {   // how long may change while it waits: a page opens over the screen saver
+                var sooner = hurry.Task; var wait = every(); if (wait > most) wait = most; double left = wait.TotalMilliseconds - (Environment.TickCount64 - began); if (left <= 0) break;
+                using var over = CancellationTokenSource.CreateLinkedTokenSource(cts.Token); await Task.WhenAny(Task.Delay((int)left, over.Token), sooner); over.Cancel(); if (cts.IsCancellationRequested) return; if (!sooner.IsCompleted) break;
+            }
         }
     });
 
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> asked = new();
     async Task RefreshQuotes()
     {
-        var known = Watch.ToDictionary(q => q.Symbol);
+        var known = Watch.ToDictionary(q => q.Symbol); var now = DateTimeOffset.Now;
         Watch = (await Task.WhenAll(Config.Current.Watchlist.DistinctBy(s => s.Symbol).Select(async s =>
         {
-            try { return await Yahoo(s.Symbol, s.Name); } catch (Exception e) { Log.Write($"quote {s.Symbol}: {e.Message}"); return known.GetValueOrDefault(s.Symbol); }
+            // closed: nothing moves, so it is only asked now and then whether that is still so. One that trades day and night does not keep the others busy
+            if (known.TryGetValue(s.Symbol, out var had) && had.Name == s.Name && had.Phase(now) == Trading.Closed && asked.TryGetValue(s.Symbol, out var at) && now - at < TimeSpan.FromMinutes(10)) return had;
+            try { asked[s.Symbol] = now; return await Yahoo(s.Symbol, s.Name); } catch (Exception e) { Log.Write($"quote {s.Symbol}: {e.Message}"); return known.GetValueOrDefault(s.Symbol); }
         }))).OfType<Quote>().ToList();
     }
 
@@ -88,5 +101,8 @@ public sealed class HubData : IDisposable
     }
 
     static Task<Quote> Yahoo(string symbol, string name) => Quote.Yahoo(http, symbol, name);
-    async Task RefreshNews() => News = await Data.News.Read(http, Config.Current);
+    public async Task RefreshNews()
+    {
+        var deals = Data.News.Deals(http, Config.Current); try { News = await Data.News.Read(http, Config.Current); } finally { if (await deals is { Count: > 0 } got || Config.Current.DealFeeds.Count == 0) Deals = await deals; }
+    }
 }

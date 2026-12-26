@@ -33,7 +33,7 @@
   document.addEventListener('DOMContentLoaded', () => { const ask = (m, b) => { const x = new XMLHttpRequest(); x.open('POST', 'https://fake/x.v1.' + (m === 'GetHomeGraph' ? 'StructuresService/' : 'HomeControlService/') + m); x.setRequestHeader('a', 'b'); x.send(JSON.stringify(b)); }; ask('GetHomeGraph', []); setTimeout(() => ask('GetTraits', [devs.map(d => [d.id])]), 300); });
   // The doorbell's tile, with a call between two ends inside this page. The far end says how loud the talking is that reaches it.
   document.addEventListener('DOMContentLoaded', async () => {
-    const x = new AudioContext(), c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 640; c.height = 384; let n = 0; setInterval(() => { g.fillStyle = '#204060'; g.fillRect(0, 0, 640, 384); g.fillStyle = '#fc8'; g.fillRect(40 + n++ % 500, 150, 60, 90); }, 50);
+    const x = new AudioContext(), c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 800; c.height = 480; const pic = new Image(); pic.src = 'porch.jpg'; let n = 0; setInterval(() => { if (pic.complete) g.drawImage(pic, 0, 0, 800, 480); }, 50);
     const tone = x.createOscillator(), out = x.createMediaStreamDestination(); hush = x.createGain(); hush.gain.value = .001; tone.connect(hush).connect(out); tone.start(); const far = new RTCPeerConnection(), near = new RTCPeerConnection();
     far.onicecandidate = e => near.addIceCandidate(e.candidate ?? undefined).catch(() => { }); near.onicecandidate = e => far.addIceCandidate(e.candidate ?? undefined).catch(() => { });
     const silent = x.createMediaStreamDestination().stream.getAudioTracks()[0]; near.addTransceiver(silent, { direction: 'sendrecv' }); near.addTransceiver('video', { direction: 'recvonly' });

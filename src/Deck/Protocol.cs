@@ -5,6 +5,8 @@
 static class Protocol
 {
     public const int Vendor = 0x07CA, Product = 0x1310;
+    /// The deck throws a larger picture away: it has room for 204,800 bytes, and AVerMedia's own software stops here.
+    public const int MostBytes = 200_000;
     const int ChunkSize = 1025, Header = 13, Payload = ChunkSize - Header;
 
     static byte[] Command(byte kind, byte group, byte address, byte length, params byte[] values)
@@ -18,6 +20,8 @@ static class Protocol
     {
         // 0x16 is known to wedge the deck until it is power cycled.
         if (address == 0x16) throw new InvalidOperationException("refusing to write 0x16");
+        // 0x0F: 2 saves the settings, 4 wipes them, 1 turns to another set of registers.
+        if (address == 0x0F && values is not [2]) throw new InvalidOperationException("only saving is allowed in 0x0F");
         return Command(0x01, 0x10, address, (byte)values.Length, values);
     }
     public static byte[] Get(byte address, byte length) => Command(0x81, 0x10, address, length);
@@ -76,6 +80,11 @@ static class Protocol
 
     public static IEnumerable<byte[]> LightsOff() => [Wave(false, 32, 1, 0, StripLight(0), 0, 0, 0), AllRings(0, 0, 0), Block(0, 96, Steady, 0, 0, 0, 0)];
 
+    /// The deck stores its settings for the next power-on. It clears the register when it has.
+    public const byte Keep = 0x0F; public static byte[] Save => Set(Keep, 2);
+    /// Lights nothing now. The deck takes the last colour it was sent for its rings when it powers on, and when the PC goes away.
+    public static byte[] StartColour(byte r, byte g, byte b) => Block(0, 0, Steady, 0, r, g, b);
+
     /// The vendor start-up sequence with every write that carries somebody's audio settings
     /// (mic gain, phantom, mix levels, line-out, DSP) left out, so connecting never changes the sound.
     public static IEnumerable<byte[]> Wake()
@@ -116,9 +125,9 @@ static class Protocol
 public enum TouchPhase { Down, Move, Up }
 public abstract record DeckEvent;
 public record TouchEvent(TouchPhase Phase, int X, int Y) : DeckEvent;
-/// Step is where the knob stands now, 0 to 20, or -1 where only the change is known.
-public record KnobTurned(int Knob, int Delta, int Step = -1) : DeckEvent;
-public record KnobPushed(int Knob) : DeckEvent;
+/// Step is where the knob stands now, 0 to 20, or -1 where only the change is known. Gap is the time one click took, in ms.
+public record KnobTurned(int Knob, int Delta, int Step = -1, double Gap = 60) : DeckEvent;
+public record KnobPushed(int Knob, int Step = -1) : DeckEvent;
 /// 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right
 public record ButtonPressed(int Button) : DeckEvent;
 public record ButtonReleased(int Button) : DeckEvent;
@@ -127,34 +136,69 @@ public record DeckSoundRead : DeckEvent;
 /// The deck painted over all rings by itself.
 public record RingsPainted : DeckEvent;
 
+/// How far a click turns a volume: about 1% when turned carefully, more the faster and the longer it is turned. The deck counts a knob's clicks only from
+/// 0 to 20, so in a long turn the steps grow until the volume reaches its end together with that count. A careful turn runs out of count first, but clicks
+/// past its end are reported too. Measured 2026-12-24: 40-75 ms a click in an ordinary turn, under 35 in a quick one.
+public sealed class KnobFeel
+{
+    public const double Careful = 110; const double Pause = 700;
+    double run, last = double.NegativeInfinity; int way; public float Volume { get; private set; } = -1;
+    /// The volume after a turn, from the one it has now.
+    public float Turn(float now, KnobTurned t, double at)
+    {
+        int n = Math.Abs(t.Delta), dir = Math.Sign(t.Delta); double before = at - last; bool same = dir == way && before < Pause + t.Gap * n; if (!same) run = 0; way = dir; last = at;
+        if (before > 1500 || Volume < 0 || Math.Abs(now - Volume) > .25f && before > 400) Volume = now; // a slow program may still tell the one before
+        // the first click after a pause says nothing about the speed
+        double gap = same ? t.Gap : n > 1 ? Math.Min(t.Gap, 60) : Careful, pace = Math.Clamp(.5 * Math.Pow(60 / Math.Max(gap, 5), 1.25), .2, 1.6); float v = Volume;
+        for (int i = n - 1; i >= 0; i--)
+        {
+            double p = KnobScale.Place(v), left = dir > 0 ? 20 - p : p, step = pace; run++;
+            if (t.Step >= 0 && gap < Careful) { int room = 1 + (dir > 0 ? 20 - t.Step : t.Step) + i; step = Math.Max(step, Math.Min(1, Math.Max(run / 8, 2.0 / room)) * Math.Min(left / room, 2)); }
+            float next = MathF.Round(KnobScale.At(p + dir * step) * 100) / 100; if (Math.Abs(next - v) < .0099f) next = MathF.Round(v * 100 + dir) / 100; v = Math.Clamp(next, 0, 1);
+        }
+        return Volume = v;
+    }
+}
+
 /// The 20 steps of a knob as volumes: small ones where it is quiet, larger ones where it is loud.
 public static class KnobScale
 {
     static readonly int[] percent = [0, 1, 2, 4, 6, 9, 12, 16, 20, 25, 30, 36, 42, 48, 55, 62, 69, 76, 84, 92, 100];
     public static float Volume(int step) => percent[Math.Clamp(step, 0, 20)] / 100f;
+    /// The same between the steps, and back.
+    public static float At(double place) { place = Math.Clamp(place, 0, 20); int i = Math.Min((int)place, 19); return (float)(percent[i] + (percent[i + 1] - percent[i]) * (place - i)) / 100f; }
+    public static double Place(float volume) { double v = Math.Clamp(volume, 0, 1) * 100; int i = 0; while (i < 19 && percent[i + 1] < v) i++; return Math.Min(20, i + (v - percent[i]) / (percent[i + 1] - percent[i])); }
+    /// Where a knob should stand for a volume, with clicks left either way.
+    public static int Stand(float volume) => volume <= .001f ? 0 : volume >= .999f ? 20 : Math.Clamp(Step(volume), 3, 17);
     public static int Step(float volume) { int best = 0; for (int i = 1; i <= 20; i++) if (Math.Abs(percent[i] - volume * 100) < Math.Abs(percent[best] - volume * 100)) best = i; return best; }
 }
 
 /// Turns raw 58-byte input reports into events.
 public sealed class ReportDecoder(Action<DeckEvent> emit)
 {
-    // What a knob reports is a volume inside the deck, 0 to 20: past either end it says nothing. So that volume stands for the one the knob controls, and
-    // is only set (Want) while no knob is in use: the deck stalls for a third of a second then, and clicks in that time all come at once
-    // (measured 2026-12-24). After setting it, a report keeps the old number until the next click.
-    readonly int[] level = [-1, -1, -1, -1, -1, -1]; long used, set, since; int[] wanted = [-1, -1, -1, -1, -1, -1];
+    // What a knob reports is a count inside the deck, 0 to 20. A click past either end leaves the number alone, but a report still comes for it (measured 2026-12-25).
+    // Setting the count stalls the deck for a third of a second and makes it paint all six rings, so that is never done for a knob in use, only while nobody is
+    // looking (Due). After setting it, a report keeps the old number until the next click.
+    readonly int[] level = [-1, -1, -1, -1, -1, -1]; long used, set, since; int[] wanted = [-1, -1, -1, -1, -1, -1]; readonly double[] turned = new double[6]; bool aligned, beat;
+    /// The time in ms; a test brings its own.
+    public Func<double> Clock = () => System.Diagnostics.Stopwatch.GetTimestamp() * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
     /// What the deck holds, as read from it.
     public void Holds(ReadOnlySpan<byte> now) { for (int i = 0; i < 6; i++) level[i] = now[i] & 31; }
     /// The six levels to give the deck now so that each knob stands where its volume is (-1: any), or null when there is nothing to do or it is not the time.
-    public byte[]? Due(int[] want, long now)
+    /// Setting them makes the deck paint all rings anew, which shows. So it is done once after connecting, and when asked to (align), which is while nobody is looking.
+    public byte[]? Due(int[] want, long now, bool align = false)
     {
         if (!want.AsSpan().SequenceEqual(wanted)) { wanted = [.. want]; since = now; }
-        if (level[0] < 0 || now - used < 1500 || now - since < 400 || now - set < 1500) return null; bool any = false; for (int i = 0; i < 6; i++) any |= wanted[i] >= 0 && wanted[i] != level[i]; if (!any) return null;
-        set = now; for (int i = 0; i < 6; i++) if (wanted[i] >= 0) level[i] = wanted[i]; return [.. level.Select(x => (byte)x)];
+        if (level[0] < 0) return null;
+        if (aligned && !align || now - used < 1500 || now - since < 400 || now - set < 1500) return null;
+        bool Off(int i) => wanted[i] >= 0 && Math.Abs(wanted[i] - level[i]) > 3;
+        bool any = false; for (int i = 0; i < 6; i++) if (Off(i)) { level[i] = wanted[i]; any = true; } if (!any) return null;
+        set = now; aligned = true; return [.. level.Select(x => (byte)x)];
     }
     static readonly byte[] ButtonBit = [0x08, 0x04, 0x02, 0x01];
     bool seeded, touching; int tx, ty; byte buttons, push; readonly byte[] knobs = new byte[6]; long lastTouch;
 
-    public void Reset() { Release(); seeded = false; buttons = push = 0; level.AsSpan().Fill(-1); used = set = 0; }
+    public void Reset() { Release(); seeded = false; buttons = push = 0; level.AsSpan().Fill(-1); used = set = 0; aligned = beat = false; }
 
     void Release() { if (touching) { touching = false; emit(new TouchEvent(TouchPhase.Up, tx, ty)); } }
 
@@ -167,6 +211,8 @@ public sealed class ReportDecoder(Action<DeckEvent> emit)
         byte sum = 0; foreach (var b in r[..0x39]) sum += b;
         if (sum != r[0x39]) return;
 
+        // Every fifth of a second the deck reports by itself: once with this byte at 1, and right after it once more. Any other report is about something that happened.
+        bool own = beat || r[17] != 0, alone = r[0] != 0x10 && (r[0] & 0x0F) == buttons; beat = r[17] != 0;
         if (r[0] == 0x10)
         {
             int x = Math.Clamp(r[2] | r[3] << 8, 0, 799), y = Math.Clamp(r[4] | r[5] << 8, 0, 479);
@@ -182,14 +228,22 @@ public sealed class ReportDecoder(Action<DeckEvent> emit)
             buttons = now;
         }
         if (!seeded) { seeded = true; push = r[6]; r.Slice(8, 6).CopyTo(knobs); return; }
+        alone &= r[6] == push; for (int i = 0; i < 6; i++) alone &= r[8 + i] == knobs[i];
         for (int i = 0; i < 6; i++)
         {
             if ((r[7] & 1 << i) != 0) used = Environment.TickCount64;
-            if ((r[6] & ~push & 1 << i) != 0) emit(new KnobPushed(i));
+            if ((r[6] & ~push & 1 << i) != 0) emit(new KnobPushed(i, level[i]));
             // The bits above the level change on pushes. A change without a finger on the knob is not a turn.
-            int v = r[8 + i] & 31, was = level[i] < 0 ? knobs[i] & 31 : level[i]; if (v == (knobs[i] & 31)) { knobs[i] = r[8 + i]; continue; }
-            knobs[i] = r[8 + i]; level[i] = v; if (v != was && (r[7] & 1 << i) != 0) emit(new KnobTurned(i, v - was, v));
+            int v = r[8 + i] & 31, was = level[i] < 0 ? knobs[i] & 31 : level[i]; if (v == (knobs[i] & 31))
+            {   // nothing changed at all, and only this knob is touched: a click past its end
+                knobs[i] = r[8 + i]; if (alone && !own && r[7] == 1 << i && v == was && v is 0 or 20) Turn(i, v == 0 ? -1 : 1, v); continue;
+            }
+            // Clicked just before it was set: the deck still counts from the old number in this report, and from the new one in the next.
+            int old = knobs[i] & 31; bool late = Environment.TickCount64 - set < 600 && Math.Abs(v - was) > 3 && Math.Abs(v - old) <= 3; if (late) (was, v) = (Math.Clamp(was, 3, 17), Math.Clamp(was, 3, 17) + v - old);
+            knobs[i] = r[8 + i]; if (!late) level[i] = v; if (v == was || (r[7] & 1 << i) == 0) continue;
+            Turn(i, v - was, v);
         }
         push = r[6];
+        void Turn(int i, int by, int to) { double t = Clock(), gap = Math.Clamp((t - turned[i]) / Math.Abs(by), 1, 5000); turned[i] = t; emit(new KnobTurned(i, by, to, gap)); }
     }
 }

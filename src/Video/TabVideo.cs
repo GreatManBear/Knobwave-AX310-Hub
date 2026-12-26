@@ -11,7 +11,7 @@ public sealed class TabVideo(string id) : IPcPlayer
     public string Id => id; public volatile PlayerState? State; public volatile byte[]? Frame; public volatile int FrameId;
     /// Why this tab cannot send its picture.
     public volatile string? Failed; public event Action? Changed, Framed;
-    WebSocket? line; long lostAt = Environment.TickCount64; readonly SemaphoreSlim sending = new(1); volatile bool wanted;
+    WebSocket? line; long lostAt = Environment.TickCount64; readonly SemaphoreSlim sending = new(1); volatile bool wanted; long hushed = -9999;
     /// How long a line may be gone: the browser puts the extension to sleep now and then, and the tab then calls again.
     const int Grace = 4000;
 
@@ -29,7 +29,14 @@ public sealed class TabVideo(string id) : IPcPlayer
             {
                 int n = 0; WebSocketReceiveResult r; do { r = await w.ReceiveAsync(new ArraySegment<byte>(buf, n, buf.Length - n), default); n += r.Count; } while (!r.EndOfMessage && n < buf.Length);
                 if (r.MessageType == WebSocketMessageType.Close || n == buf.Length) break;
-                if (r.MessageType == WebSocketMessageType.Binary) { if (tab is { wanted: true } && Fits(buf.AsSpan(0, n))) { tab.Frame = buf[..n]; tab.FrameId++; tab.Framed?.Invoke(); } continue; }
+                if (r.MessageType == WebSocketMessageType.Binary)
+                {
+                    if (tab is { wanted: true }) { Data.Traffic.Add("pictures from a tab", n); if (Fits(buf.AsSpan(0, n))) { tab.Frame = buf[..n]; tab.FrameId++; tab.Framed?.Invoke(); } }
+                    // it was sending when the browser's extension slept or Knobwave was restarted, and nobody told it to stop
+                    else if (tab is not null) { Data.Traffic.Add("pictures nobody asked for", n); if (Environment.TickCount64 - tab.hushed > 1000) { tab.hushed = Environment.TickCount64; tab.Tell(new { @do = "stop" }); } }
+                    continue;
+                }
+                Data.Traffic.Add("tab messages", n);
                 if (n > 20000 || JsonSerializer.Deserialize<Message>(buf.AsSpan(0, n), Config.Json) is not { } m) break;
                 if (tab is null) { if (m.Id is not { Length: > 0 and < 60 }) break; tab = find(m.Id); tab.line = w; if (tab.wanted) tab.Tell(new { @do = "start", quality = Config.Current.JpegQuality }); }
                 tab.Hear(m);
@@ -42,13 +49,13 @@ public sealed class TabVideo(string id) : IPcPlayer
     void Hear(Message m)
     {
         if (m.Fail is { } f) { Failed = f.Length > 200 ? f[..200] : f; Log.Write("tab picture: " + Failed); }
-        else State = new(m.Url ?? "", m.Title ?? "", m.Video, true, false, m.Time, m.Duration, !m.Playing, m.Rate > 0 ? m.Rate : 1, false, m.Captions);
+        else { if (m.Url != Url) Failed = null; /* the next video may do better */ State = new(m.Url ?? "", m.Title ?? "", m.Video, true, false, m.Time, m.Duration, !m.Playing, m.Rate > 0 ? m.Rate : 1, false, m.Captions); }
         Changed?.Invoke();
     }
     /// The deck gets these files as they are, so they must be what it can show: 800x480, not progressive.
     public static bool Fits(ReadOnlySpan<byte> j)
     {
-        if (j.Length < 200 || j[0] != 0xFF || j[1] != 0xD8 || j[^2] != 0xFF || j[^1] != 0xD9) return false;
+        if (j.Length is < 200 or > Deck.Protocol.MostBytes || j[0] != 0xFF || j[1] != 0xD8 || j[^2] != 0xFF || j[^1] != 0xD9) return false;
         for (int i = 2; i + 9 < j.Length && j[i] == 0xFF; i += 2 + (j[i + 2] << 8 | j[i + 3])) if (j[i + 1] is 0xC0 or 0xC1 or 0xC2) return j[i + 1] == 0xC0 && (j[i + 5] << 8 | j[i + 6]) == 480 && (j[i + 7] << 8 | j[i + 8]) == 800; else if (j[i + 1] == 0xDA) return false;
         return false;
     }
@@ -62,9 +69,10 @@ public sealed class TabVideo(string id) : IPcPlayer
     /// Asks for the picture. The line is used every now and then, or the browser puts the extension to sleep while the video is paused.
     public async void Start()
     {
-        if (wanted) return; wanted = true; Frame = null; Tell(new { @do = "start", quality = Config.Current.JpegQuality });
-        while (wanted) { await Task.Delay(20000).ConfigureAwait(false); if (wanted) Tell(new { @do = "ping" }); }
+        if (wanted) return; wanted = true; int mine = ++starts; Frame = null; Tell(new { @do = "start", quality = Config.Current.JpegQuality });
+        while (wanted && mine == starts) { await Task.Delay(20000).ConfigureAwait(false); if (wanted && mine == starts) Tell(new { @do = "ping" }); }
     }
+    volatile int starts;
     public void Stop() { if (!wanted) return; wanted = false; Tell(new { @do = "stop" }); }
     public void Dispose() => Stop();
     public Task<bool> Play() => Ask(new { @do = "play" }); public Task<bool> Pause() => Ask(new { @do = "pause" }); public Task<bool> Seek(double t) => Ask(new { @do = "seek", time = t });

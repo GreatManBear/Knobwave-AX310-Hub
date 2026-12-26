@@ -1,4 +1,4 @@
-using Knobwave.Data; using Knobwave.Deck;
+﻿using Knobwave.Data; using Knobwave.Deck;
 using SkiaSharp;
 namespace Knobwave.Ui;
 
@@ -7,9 +7,11 @@ namespace Knobwave.Ui;
 sealed class HomePage(Engine e) : Page(e)
 {
     readonly PinPad pad = new(e); readonly OptionsPage options = new(e); public override string Name => "Home"; public override bool FullScreen => pad.Open || options.Open; public override bool Reselect() { if (options.Open) options.Close(); else if (pad.Open) pad.Close(); else return false; return true; }
-    (object, object) seen; string status = "", room = ""; readonly Glide list = new(); double heldAt; int scroll => list.Pos; int chips, chipsFrom, downX, downY; Entity? held; double level = -1; bool sliding, google;
+    (object, object, bool) seen; string status = "", room = ""; readonly Glide list = new(); double heldAt; int scroll => list.Pos; int chips, chipsFrom, downX, downY; Entity? held; double level = -1; bool sliding, google;
     const int Cols = 3, TileH = 92, Gap = 8; const float TileW = 253; const int ListTop = 118;
-    public override void Enter() { google = E.UsesGoogle; if (google) E.Google.Use(true); }
+    public override void Enter() => Sync();
+    /// Google Home may be needed only while Home Assistant is away.
+    void Sync() { if (E.UsesGoogle is var want && want != google) E.Google.Use(google = want); }
     public override void Leave() { pad.Leave(); options.Close(); if (google) E.Google.Use(false); google = false; }
     IEnumerable<Entity> All => E.Things.Where(x => x.Domain is not ("live" or "camera"));
     string Status => string.Join("  ", E.Homes.Select(h => h.Status));
@@ -18,7 +20,7 @@ sealed class HomePage(Engine e) : Page(e)
     public override int WaitMs => list.Moving ? 12 : held is not null ? 60 : pad.Open ? pad.WaitMs : pad.Confirm != "" ? 500 : 60000;
     public override bool Tick()
     {
-        bool c = seen != E.ThingsStamp || status != Status; seen = E.ThingsStamp; status = Status; if (room != "" && !Rooms.Contains(room)) room = "";
+        Sync(); bool c = seen != E.ThingsStamp || status != Status; seen = E.ThingsStamp; status = Status; if (room != "" && !Rooms.Contains(room)) room = "";
         if (held is { HasOptions: true } h && !sliding && Engine.Now - heldAt > .5) { held = null; list.Up(); options.Show(h); c = true; }
         c |= list.Tick(MaxScroll); return pad.Tick() || c;
     }
@@ -77,7 +79,7 @@ sealed class HomePage(Engine e) : Page(e)
         if (t.Phase == TouchPhase.Move)
         {
             if (downY < ListTop) { float total = Chips().Sum(x => x.R.Width + 8); chips = (int)Math.Clamp(chipsFrom - dx, 0, Math.Max(0, total - 776)); }
-            else if (sliding || held is { Level: not null, On: true } && Math.Abs(dx) > 16 && Math.Abs(dx) > Math.Abs(dy)) { sliding = true; level = Math.Clamp((held!.Level ?? 0) + dx / TileW, 0, 1); }
+            else if (sliding || held is { Level: not null, On: true, Careful: false } && Math.Abs(dx) > 16 && Math.Abs(dx) > Math.Abs(dy)) { sliding = true; level = Math.Clamp((held!.Level ?? 0) + dx / TileW, 0, 1); }
             else if (Math.Abs(dy) > 10) { held = null; list.Move(-dy, MaxScroll); }
             E.Redraw(); return;
         }

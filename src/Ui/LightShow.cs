@@ -1,4 +1,4 @@
-﻿using Knobwave.Deck;
+using Knobwave.Deck;
 using SkiaSharp;
 namespace Knobwave.Ui;
 
@@ -95,10 +95,26 @@ public sealed class LightShow
     string chosen = ""; bool fresh;
     void Chosen(string now, int pace) { if (now + pace == chosen) return; bool first = chosen == "", other = !chosen.StartsWith(now); chosen = now + pace; if (first) return; if (other) { Array.Clear(had); Array.Clear(sure); at = -1; } fresh = true; }
     /// After a reconnect nothing is known about the deck.
-    public void Reset() { lock (gate) { engine = null; at = -1; last = null; stripHad = null; Array.Clear(had); Array.Clear(sure); foreach (var x in new[] { buttonsHad, ringsHad, fadesHad }) Array.Clear(x); } }
+    public void Reset() { lock (gate) { engine = null; at = -1; last = null; stripHad = null; Array.Clear(had); Array.Clear(sure); Array.Fill(inked, true); foreach (var x in new[] { buttonsHad, ringsHad, fadesHad }) Array.Clear(x); } }
     /// The deck painted over a ring by itself, so it needs its lights again: at once, and once more in case the two crossed. But at a click it
-    /// draws the knob's level, in the colour last given: a ring that shows just that is left to it, or the two would bounce (2026-12-24).
-    public void Turned(int knob, double time, bool click = false) { lock (gate) { if (click && dial[knob] && ringsHad[knob] is not null) return; Forget(knob); again[knob] = time + .09; } }
+    /// draws the knob's count, in the colour last given: a ring that shows just that is left to it, or the two would bounce (2026-12-24). Only an
+    /// order that was on its way during the click may have come second and brought back the count before it: then the ring is drawn once more.
+    public void Turned(int knob, double time, bool click = false)
+    {
+        lock (gate)
+        {
+            if (click && dial[knob]) { if (drawing == knob || time - drew[knob] < .03) crossed[knob] = true; return; }
+            Forget(knob); again[knob] = time + .09; clicked[knob] = click;
+        }
+    }
+    int drawing = -1; readonly double[] drew = [-9, -9, -9, -9, -9, -9]; readonly bool[] crossed = new bool[6], clicked = new bool[6]; // the ring in the order on its way, and when each was last drawn
+    // The deck remembers the last colour of each ring, and paints all rings in it whenever a knob is set. A ring in the wave is given black, so that never shows as a colour.
+    readonly bool[] inked = [true, true, true, true, true, true];
+    byte[]? Blot()
+    {
+        int n = 0, one = -1; for (int i = 0; i < 6; i++) if (inked[i] && waving[i]) { n++; one = i; } if (n == 0) return null;
+        if (n == 6) { Array.Clear(inked); return Protocol.AllRings(0, 0, 0); } inked[one] = false; return Protocol.Ring(one, 10, 0, 0, 0);
+    }
     void Forget(int ring) { ringsHad[ring] = null; Array.Clear(fadesHad, ring * 10, 10); }
 
     /// Every state a fade goes through at this speed, from dark to bright and back, the way the deck counts it.
@@ -162,8 +178,9 @@ public sealed class LightShow
             }
             for (int i = 0; i < 6; i++)
             {
-                if (again[i] > 0 && w.Time >= again[i]) { again[i] = 0; Forget(i); }
-                var d = w.Dials?[i]; dial[i] = d is not null; bool ripple = !own && d is null && ringMode == "Ripple";
+                var d = w.Dials?[i]; dial[i] = d is not null; if (crossed[i]) { crossed[i] = false; Forget(i); }
+                if (again[i] > 0 && w.Time >= again[i]) { again[i] = 0; if (d is null || !clicked[i]) Forget(i); } // a ring in hand is the deck's to draw
+                bool ripple = !own && d is null && ringMode == "Ripple";
                 if (d is not null)
                 {   // where the knob stands, in tenths; from there on the deck draws it
                     var c = d.Muted ? SKColors.Red : Dim(d.Colour, Math.Max(.4, bright)); rings[i] = Ring(i, c, (int)Math.Ceiling(Math.Clamp(d.Level, 0, 1) * 10 - .001));
@@ -189,16 +206,38 @@ public sealed class LightShow
         }
     }
 
+    /// Every light as it should look at this moment: ten for each ring, the four buttons, the strip. The deck does not tell, so this is worked
+    /// out from what it was asked for, for the picture in the settings.
+    public SKColor[] Picture(double time)
+    {
+        var all = new SKColor[Places]; static SKColor C(byte[] o) => new(o[8], o[9], o[10]); double turn = time * (.4 + speed * .1), wave = .5 + .5 * Math.Sin(turn * Math.PI);
+        lock (gate)
+        {
+            long gone = (long)(time / ((11 - speed) * .05)); if (!hold) for (int i = 0; i < Places; i++) if (waving[Group(home[i])]) all[slot[home[i]]] = places[(int)((i + gone) % Places)].Colour;
+            for (int i = 0; i < 4; i++) if (buttons[i] is { } b) all[60 + i] = C(b);
+            for (int i = 0; i < 6; i++) if (rings[i] is { } r) for (int n = 0; n < r[7] && n < 10; n++) all[i * 10 + n] = C(r);
+            for (int i = 0; i < 60; i++) if (fades[i] is { } f) { var s = states[f[1]]; long now = (long)(time / Step) - f[2] * s.Length / 60; all[slot[f[0]]] = Dim(new(f[3], f[4], f[5]), s[(int)((now % s.Length + s.Length) % s.Length)].Step / 19.0); }
+            if (strip is { } o) { bool on = turn % 1 < .5; var c = o[13] switch { Protocol.Pulsing => Dim(C(o), wave), Protocol.Blinking => on ? C(o) : SKColors.Black, Protocol.RainbowPulse => Dim(Hue(turn / 12), wave * o[8] / 255.0), Protocol.RainbowBlink => on ? Dim(Hue(Math.Floor(turn) / 8), o[8] / 255.0) : SKColors.Black, _ => C(o) }; Array.Fill(all, c, 64, 32); }
+        }
+        return all;
+    }
+    static readonly int[] slot = Slots();
+    static int[] Slots() { var s = new int[Places]; for (int i = 0; i < 60; i++) s[Protocol.RingLight(i / 10, i % 10)] = i; for (int i = 0; i < 4; i++) s[Protocol.ButtonLight(i)] = 60 + i; for (int i = 0; i < 32; i++) s[Protocol.StripLight(i)] = 64 + i; return s; }
+
     /// The most urgent order right now, or null when the deck has everything. Ask again once the deck has taken it, with what
     /// the deck then holds in that register, or null if it never took the order.
     public byte[]? Next(double time, byte[]? held)
     {
-        lock (gate) { if (last is not null) Learn(last, held); return last = Pick(time); }
+        lock (gate)
+        {
+            if (last is not null) Learn(last, held); if (drawing >= 0) drew[drawing] = time; last = Pick(time);
+            drawing = last is not null && last[3] == 0xC0 && last[5] == 1 && last[6] < 6 ? last[6] : -1; return last;
+        }
     }
     void Learn(byte[] order, byte[]? held)
     {
         bool wave = order[3] == 0xE0;
-        if (held is null) { if (wave) { had[order[10]] = null; sure[order[10]] = false; at = -1; engine = null; } else { stripHad = null; foreach (var x in new[] { buttonsHad, ringsHad, fadesHad }) Array.Clear(x); } return; }
+        if (held is null) { if (wave) { had[order[10]] = null; sure[order[10]] = false; at = -1; engine = null; } else { stripHad = null; Array.Fill(inked, true); foreach (var x in new[] { buttonsHad, ringsHad, fadesHad }) Array.Clear(x); } return; }
         if (!wave) return; int i = held[5]; sure[i] = at != i; at = i; had[i] = held[6] < 96 ? (held[6], new SKColor(held[7], held[8], held[9])) : null; // turning to a place shows what is really in it
     }
     /// A ring just taken in hand still has places in the wave. That is no reason to stop the wave, which would halt all the other lights:
@@ -219,7 +258,8 @@ public sealed class LightShow
             }
         }
         // 2. A knob in your hand: only its colour matters, the deck keeps the level.
-        for (int i = 0; i < 6; i++) if (dial[i]) { if (ringsHad[i] is { } drawn && drawn.AsSpan(8, 3).SequenceEqual(rings[i].AsSpan(8, 3))) ringsHad[i] = rings[i]; else return ringsHad[i] = rings[i]; }
+        for (int i = 0; i < 6; i++) if (dial[i]) { if (ringsHad[i] is { } drawn && drawn.AsSpan(8, 3).SequenceEqual(rings[i].AsSpan(8, 3))) ringsHad[i] = rings[i]; else { inked[i] = true; return ringsHad[i] = rings[i]; } }
+        if (Blot() is { } black) return black;
         // 3. Places that still hold the wave up take turns with everything below, or moving rings would keep them waiting.
         if (any && (odd = !odd) && Enumerable.Range(0, Used).Any(Blocks)) return Fill(Wrong());
         // 4. The rest, in one order where all are alike.
@@ -230,8 +270,8 @@ public sealed class LightShow
             int k = 0; while (Same(buttons[k], buttonsHad[k])) k++; return buttonsHad[k] = buttons[k];
         }
         int late = Enumerable.Range(0, 6).Count(i => rings[i] is not null && !Same(rings[i], ringsHad[i]));
-        if (late > 1 && !dial.Contains(true) && rings.All(x => x is not null && x.AsSpan(7, 4).SequenceEqual(rings[0].AsSpan(7, 4)))) { Array.Copy(rings, ringsHad, 6); return Protocol.AllRings(rings[0]![8], rings[0]![9], rings[0]![10]); }
-        if (late > 0) for (int i = 0; i < 6; i++) if (rings[i] is not null && !Same(rings[i], ringsHad[i])) return ringsHad[i] = rings[i];
+        if (late > 1 && !dial.Contains(true) && rings.All(x => x is not null && x.AsSpan(7, 4).SequenceEqual(rings[0].AsSpan(7, 4)))) { Array.Copy(rings, ringsHad, 6); Array.Fill(inked, true); return Protocol.AllRings(rings[0]![8], rings[0]![9], rings[0]![10]); }
+        if (late > 0) for (int i = 0; i < 6; i++) if (rings[i] is not null && !Same(rings[i], ringsHad[i])) { inked[i] = true; return ringsHad[i] = rings[i]; }
         // 5. Places of the wave: first those that hold it up.
         if (any)
         {

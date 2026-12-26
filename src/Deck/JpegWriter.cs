@@ -4,13 +4,13 @@ using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 namespace Knobwave.Deck;
 
-/// Writes the deck's pages as ordinary baseline JPEGs (4:2:0, the standard Huffman tables), and is quick when little changes: every 8x8 block keeps
+/// Writes the deck's pages as ordinary baseline JPEGs (4:2:0, or 4:4:4 with colours as sharp as the brightness; the standard Huffman tables), and is quick when little changes: every 8x8 block keeps
 /// its compressed form, only squares of 16x16 whose pixels changed are compressed again, and the file is put together from all of them.
 /// Only the difference between neighbouring blocks' brightness (DC) depends on what is next to them, so that part is written while putting together.
 sealed unsafe class JpegWriter
 {
-    const int W = 800, H = 480, Across = W / 16, Down = H / 16, Squares = Across * Down, Blocks = Squares * 6, Words = 27; // 63 values of at most 26 bits
-    readonly byte[] last = new byte[W * H * 4]; readonly ulong[] bits = new ulong[Blocks * Words]; readonly ushort[] length = new ushort[Blocks]; readonly short[] dc = new short[Blocks];
+    const int W = 800, H = 480, Across = W / 16, Down = H / 16, Squares = Across * Down, Words = 27; // 63 values of at most 26 bits
+    readonly byte[] last = new byte[W * H * 4]; ulong[] bits = []; ushort[] length = []; short[] dc = []; bool full; int per; // blocks in a square: 6, or 12 with full colour
     byte[] file = new byte[256 * 1024], head = [], current = []; int at, used, quality; ulong acc; readonly float[] yScale = new float[64], cScale = new float[64];
     /// How many of the 1500 squares were compressed for the last picture.
     public int Changed { get; private set; }
@@ -36,23 +36,24 @@ sealed unsafe class JpegWriter
         for (int x = 0; x < 8; x++) { int n = x; Side[x] = Vector256.Create([.. Enumerable.Range(0, 8).Select(u => Wave[u * 8 + n])]); }
     }
 
-    void Start(int q)
+    void Start(int q, bool sharp)
     {
-        quality = q; var o = new List<byte> { 0xFF, 0xD8, 0xFF, 0xE0, 0, 16, 0x4A, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0 }; int s = q < 50 ? 5000 / q : 200 - 2 * q;
+        quality = q; full = sharp; int n6 = sharp ? 12 : 6; if (n6 != per) { per = n6; bits = new ulong[Squares * per * Words]; length = new ushort[Squares * per]; dc = new short[Squares * per]; }
+        var o = new List<byte> { 0xFF, 0xD8, 0xFF, 0xE0, 0, 16, 0x4A, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0 }; int s = q < 50 ? 5000 / q : 200 - 2 * q;
         void Quant(byte id, byte[] table, float[] scale) { o.AddRange([0xFF, 0xDB, 0, 67, id]); foreach (var n in Zigzag) { int v = Math.Clamp((table[n] * s + 50) / 100, 1, 255); scale[n] = 1f / v; o.Add((byte)v); } }
         void Codes(byte id, Table t) { int n = 19 + t.Values.Length; o.AddRange([0xFF, 0xC4, (byte)(n >> 8), (byte)n, id]); o.AddRange(t.Counts); o.AddRange(t.Values); }
-        Quant(0, YQuant, yScale); Quant(1, CQuant, cScale); o.AddRange([0xFF, 0xC0, 0, 17, 8, H >> 8, H & 255, W >> 8, W & 255, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
+        Quant(0, YQuant, yScale); Quant(1, CQuant, cScale); o.AddRange([0xFF, 0xC0, 0, 17, 8, H >> 8, H & 255, W >> 8, W & 255, 3, 1, (byte)(sharp ? 0x11 : 0x22), 0, 2, 0x11, 1, 3, 0x11, 1]);
         Codes(0x00, YDc); Codes(0x10, YAc); Codes(0x01, CDc); Codes(0x11, CAc); o.AddRange([0xFF, 0xDA, 0, 12, 3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0]); head = [.. o]; head.CopyTo(file, 0);
     }
 
     /// The JPEG of an 800x480 BGRA picture. The same array comes back while nothing changed.
-    public byte[] Write(byte* pixels, int stride, int q)
+    public byte[] Write(byte* pixels, int stride, int q, bool sharp = false)
     {
-        bool all = q != quality; if (all) Start(q); Changed = 0;
+        bool all = q != quality || sharp != full; if (all) Start(q, sharp); Changed = 0;
         fixed (byte* old = last) for (int y = 0, n = 0; y < Down; y++) for (int x = 0; x < Across; x++, n++)
         {
             byte* from = pixels + y * 16 * stride + x * 64, to = old + y * 16 * W * 4 + x * 64; if (!all && Same(from, stride, to)) continue;
-            for (int r = 0; r < 16; r++) Vector512.Load(from + r * stride).Store(to + r * W * 4); Square(to, n * 6); Changed++;
+            for (int r = 0; r < 16; r++) Vector512.Load(from + r * stride).Store(to + r * W * 4); Square(to, n * per); Changed++;
         }
         if (Changed > 0) Join(); return current;
     }
@@ -70,6 +71,11 @@ sealed unsafe class JpegWriter
         {
             var c = Vector256.Load((int*)(p + x * 4)); var blue = Vector256.ConvertToSingle(c & low); var green = Vector256.ConvertToSingle((c >>> 8) & low); var red = Vector256.ConvertToSingle((c >>> 16) & low); int i = r * 16 + x;
             (red * .299f + green * .587f + blue * .114f - Vector256.Create(128f)).Store(y + i); (blue * .5f - red * .168736f - green * .331264f).Store(u + i); (red * .5f - green * .418688f - blue * .081312f).Store(v + i);
+        }
+        if (full)
+        {
+            for (int i = 0; i < 4; i++, block += 3) { int from = i / 2 * 128 + i % 2 * 8; Block(y + from, 16, block, yScale, YAc); Block(u + from, 16, block + 1, cScale, CAc); Block(v + from, 16, block + 2, cScale, CAc); }
+            return;
         }
         Block(y, 16, block, yScale, YAc); Block(y + 8, 16, block + 1, yScale, YAc); Block(y + 128, 16, block + 2, yScale, YAc); Block(y + 136, 16, block + 3, yScale, YAc);
         Half(u, half); Block(half, 8, block + 4, cScale, CAc); Half(v, half); Block(half, 8, block + 5, cScale, CAc);
@@ -109,7 +115,15 @@ sealed unsafe class JpegWriter
     void Join()
     {
         at = head.Length; used = 0; acc = 0; int y = 0, u = 0, v = 0;
-        fixed (ulong* all = bits) for (int b = 0; b < Blocks; b += 6)
+        fixed (ulong* all = bits) if (full) // the file goes by rows of 8 lines, a square has two of them
+        {
+            for (int row = 0; row < Down * 2; row++) for (int x = 0; x < Across * 2; x++)
+            {
+                if (file.Length - at < 6 * Words * 16 + 64) Array.Resize(ref file, file.Length * 2);
+                int b = (row / 2 * Across + x / 2) * 12 + (row % 2 * 2 + x % 2) * 3; Add(all, b, ref y, YDc); Add(all, b + 1, ref u, CDc); Add(all, b + 2, ref v, CDc);
+            }
+        }
+        else for (int b = 0; b < Squares * 6; b += 6)
         {
             if (file.Length - at < 6 * Words * 16 + 64) Array.Resize(ref file, file.Length * 2);
             for (int i = 0; i < 4; i++) Add(all, b + i, ref y, YDc); Add(all, b + 4, ref u, CDc); Add(all, b + 5, ref v, CDc);

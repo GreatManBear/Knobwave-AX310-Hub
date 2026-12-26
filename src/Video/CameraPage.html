@@ -1,0 +1,24 @@
+<!doctype html><title>camera</title><style>html,body{margin:0;background:#000;overflow:hidden}video{position:fixed;inset:0;width:100vw;height:100vh;object-fit:contain}</style><video autoplay muted playsinline></video><script>
+// The receiving end of a camera's live picture. The program passes the messages on, so this page never sees a password or token.
+const run = 0, v = document.querySelector('video'), tell = o => chrome.webview.postMessage({ cam: { run, ...o } }); let pc, late = [];
+const go = async c => {
+  try {
+    pc = new RTCPeerConnection({ ...c.configuration, bundlePolicy: 'max-bundle' }); const all = new MediaStream();
+    pc.ontrack = e => { all.addTrack(e.track); v.srcObject = all; tell({ track: e.track.kind }); };
+    pc.onicecandidate = e => { if (e.candidate?.candidate) tell({ candidate: e.candidate.toJSON() }); };
+    pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') tell({ failed: 'the connection was lost' }); };
+    // sound, picture, data: some cameras insist on this order
+    pc.addTransceiver('audio', { direction: 'recvonly' }); pc.addTransceiver('video', { direction: 'recvonly' }); if (c.dataChannel) pc.createDataChannel(c.dataChannel);
+    await pc.setLocalDescription(await pc.createOffer()); tell({ offer: pc.localDescription.sdp });
+  } catch (e) { tell({ failed: e.message }); }
+};
+const add = c => pc.addIceCandidate(c.sdpMid || c.sdpMLineIndex != null ? c : { ...c, sdpMid: '0' }).catch(() => { });
+const answer = async sdp => { try { await pc.setRemoteDescription({ type: 'answer', sdp }); late.forEach(add); late = null; } catch (e) { tell({ failed: e.message }); } };
+const candidate = c => { if (late) late.push(c); else add(c); };
+const hear = on => { v.muted = !on; };
+const bye = () => { pc?.close(); v.srcObject = null; };
+v.addEventListener('playing', () => { if (v.videoWidth) tell({ playing: true }); }); v.addEventListener('resize', () => { if (v.videoWidth) tell({ playing: true }); });
+// no new pictures for a while: the far end is gone, even if the connection has not noticed
+let seen = -1, still = 0; setInterval(() => { if (!v.srcObject || !v.videoWidth) return; const n = v.getVideoPlaybackQuality().totalVideoFrames; still = n === seen ? still + 1 : 0; seen = n; if (still === 5) tell({ failed: 'the picture stopped' }); }, 2000);
+tell({ ready: true });
+</script>

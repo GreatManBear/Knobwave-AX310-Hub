@@ -21,7 +21,7 @@ public sealed class WebPlayer : Form
     public static bool Silent;
     public nint CaptureHandle { get; private set; }
     public volatile bool Ready; public volatile string? Error; public volatile PlayerState? State;
-    public double AllowMicUntil; public event Action? Changed; public event Action<System.Text.Json.Nodes.JsonNode>? Home;
+    public double AllowMicUntil; public event Action? Changed; public event Action<System.Text.Json.Nodes.JsonNode>? Home, Camera;
 
     public WebPlayer(SynchronizationContext ui, string title = "AX310 web player", double zoom = 1)
     {
@@ -36,7 +36,7 @@ public sealed class WebPlayer : Form
     {
         if (!start && init is null) return;
         try { await a(await (init ??= Start())); Error = null; }
-        catch (Exception e) { Error = e.Message; Log.Write("web player: " + e.Message); if (controller is null) init = null; Changed?.Invoke(); }
+        catch (Exception e) { Error = e.Message; Log.Write("web player: " + e.Message + " " + e.StackTrace?.Split('\n').FirstOrDefault(x => x.Contains("Knobwave"))?.Trim()); if (controller is null) init = null; Changed?.Invoke(); }
     }, null);
 
     async Task<CoreWebView2> Start()
@@ -54,6 +54,7 @@ public sealed class WebPlayer : Form
         web.WebMessageReceived += (_, e) =>
         {
             if (e.Source.StartsWith("https://home.google.com/") && e.WebMessageAsJson.StartsWith("{\"home\"")) { try { Home?.Invoke(System.Text.Json.Nodes.JsonNode.Parse(e.WebMessageAsJson)!["home"]!); } catch (Exception x) when (x is JsonException or InvalidOperationException or KeyNotFoundException) { Log.Write("google home page: " + x.Message); } return; }
+            if (e.WebMessageAsJson.StartsWith("{\"cam\"")) { if (own) try { Camera?.Invoke(System.Text.Json.Nodes.JsonNode.Parse(e.WebMessageAsJson)!["cam"]!); } catch (Exception x) when (x is JsonException or InvalidOperationException or NullReferenceException) { } return; }
             try { State = JsonSerializer.Deserialize<PlayerState>(e.WebMessageAsJson, Config.Json); } catch (JsonException) { return; }
             // Every video is as loud as the one in the PC's browser. Pages have a volume of their own, so look at what they say and set it again if it differs.
             if (Level is { } l && State is { HasVideo: true, Volume: >= 0 } s && Math.Abs(s.Volume - l) > .012 && Ui.Engine.Now - levelled > .4) { levelled = Ui.Engine.Now; Call(string.Create(CultureInfo.InvariantCulture, $"volume({l:0.###})")); Log.Write($"video volume: {s.Volume:P0} here, now {l:P0}"); }
@@ -71,6 +72,8 @@ public sealed class WebPlayer : Form
     }
 
     public void Open(string url) { if (Level is { } l) { Open(url, l); return; } Post(w => { State = null; quiet = false; startAt = null; w.IsMuted = muted; w.Navigate(url); return Task.CompletedTask; }); }
+    /// Shows a page of our own; an empty one ends whatever ran.
+    public void Page(string html) => Post(w => { own = html != ""; State = null; w.IsMuted = muted; w.NavigateToString(html); return Task.CompletedTask; }, html != ""); bool own;
     /// How loud videos are, 0 to 1; null leaves it to the page.
     public double? Level; double levelled = -9;
     /// Opens a video without its sound, until Sound is called.
