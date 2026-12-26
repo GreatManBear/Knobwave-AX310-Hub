@@ -28,7 +28,7 @@ static class Standby
         using var pix = s.PeekPixels(); using var j = pix.Encode(new SKJpegEncoderOptions(90, SKJpegEncoderDownsample.Downsample420, SKJpegEncoderAlphaOption.Ignore)); return j.ToArray();
     }
 
-    public static readonly (string Name, string Value)[] Screens = [("Off", "dark"), ("Night picture", "picture"), ("A photo from the screen saver", "photo"), ("My own picture", "own")], Lamps = [("Off", "off"), ("Rings in one colour", "colour"), ("Keep the pattern", "keep")];
+    public static readonly (string Name, string Value)[] Screens = [("Off", "dark"), ("Night picture", "picture"), ("One of my photos", "photo"), ("My own picture", "own")], Lamps = [("Off", "off"), ("Rings in one colour", "colour"), ("Keep the pattern", "keep")];
     static readonly string[] own = ["standby.jpg", "standby.png"]; public static bool HasOwn => own.Any(n => File.Exists(Path.Combine(Config.Dir, n)));
     /// Takes a copy, so the original may be moved.
     public static bool Own(string file)

@@ -78,15 +78,16 @@ sealed class Photos(Engine e)
         });
     }
     public static bool Has => List().Count > 0;
-    static List<string> List()
+    static List<string> List(bool one = false)
     {
-        if (!Directory.Exists(Folder)) return []; var all = Directory.EnumerateFiles(Folder, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }).Where(f => kinds.Contains(Path.GetExtension(f).ToLowerInvariant())).Take(20000).ToArray(); if (Nightly) { all = [.. all.Where(f => !unreadable.ContainsKey(f)).Order(StringComparer.OrdinalIgnoreCase)]; return all.Length == 0 ? [] : [all[Tonight(all.Length, DateTime.Now)]]; } Random.Shared.Shuffle(all); return [.. all];
+        if (!Directory.Exists(Folder)) return []; var all = Directory.EnumerateFiles(Folder, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }).Where(f => kinds.Contains(Path.GetExtension(f).ToLowerInvariant())).Take(20000).ToArray(); if (one || Nightly) { all = [.. all.Where(f => !unreadable.ContainsKey(f) && !(one && f.EndsWith(".gif", StringComparison.OrdinalIgnoreCase))).Order(StringComparer.OrdinalIgnoreCase)]; return all.Length == 0 ? [] : [all[Tonight(all.Length, DateTime.Now)]]; } Random.Shared.Shuffle(all); return [.. all];
     }
 
-    /// The picture to leave on the deck: the last one shown, or any still one if none was.
+    /// The picture to leave on the deck: the last one shown. Without photos in the screen saver it is tonight's, a new one every night.
     public static byte[]? Leave()
     {
-        try { if (Left is null) foreach (string f in List().Where(f => !f.EndsWith(".gif", StringComparison.OrdinalIgnoreCase)).Take(4)) { Open(f)?.Dispose(); if (Left is not null) break; } } catch (Exception x) { Log.Write("photos: " + x.Message); }
+        bool own = !Config.Current.SaverPhotos; if (own) Left = null;
+        try { for (int go = 0; go < 4 && Left is null; go++) foreach (string f in List(own).Where(f => !f.EndsWith(".gif", StringComparison.OrdinalIgnoreCase)).Take(4)) { Open(f)?.Dispose(); if (Left is not null) break; } } catch (Exception x) { Log.Write("photos: " + x.Message); }
         return Left;
     }
 
