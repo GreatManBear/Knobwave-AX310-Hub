@@ -13,28 +13,33 @@ sealed class Saver(HubData d, Engine? e = null)
         bool c = seen != d.Version; seen = d.Version; if (Engine.Now - turned > Turn) { turned = Engine.Now; headline++; c = true; } return c;
     }
     /// On the lock screen it says nothing about what plays or runs.
-    public void Paint(SKCanvas c, Track? track, bool asked, bool locked = false)
+    public void Paint(SKCanvas c, Track? track, bool locked = false)
     {
-        this.locked = locked; if (locked) (track, asked) = (null, false);
-        var now = DateTime.Now; c.Label(Local.BigClock(now), 30, 146, 144, Draw.Text, true); c.Label(now.ToString("dddd, MMMM d"), 38, 192, 26, Draw.Dim);
+        this.locked = locked; if (locked) track = null;
+        var now = DateTime.Now; c.Label(Local.BigClock(now), 30, 146, 144, Draw.Text, true); string day = now.ToString("dddd, MMMM d"); c.Label(day, 38, 192, 26, Draw.Dim); if (!locked) Waiting(c, 38 + Draw.Measure(day, 26, false) + 24, 183, d.Sky is null ? 760 : 520);
         if (d.Sky is { } s)
         {
             WeatherArt.Draw(c, s.Code, s.Day, 700 - Draw.Measure(Local.Degrees(s.Now), 72, true), 84, 48); c.Label(Local.Degrees(s.Now), 772, 108, 72, Draw.Text, true, SKTextAlign.Right);
             c.Label(WeatherArt.Name(s.Code, s.Day), 772, 154, 22, Draw.Text, false, SKTextAlign.Right, 270);
             c.Label($"{Local.Degrees(s.High)} / {Local.Degrees(s.Low)}" + (s.Rain >= 20 ? $"    {s.Rain}% chance of {(WeatherArt.Snow(s.Code) || s.High <= 1 ? "snow" : "rain")}" : ""), 772, 186, 19, Draw.Dim, false, SKTextAlign.Right, 270);
         }
-        Markets(c); if (asked && !Timing) Buttons(c); else Line(c, track);
+        Markets(c); Line(c, track);
     }
     /// Over a photo: the time, the date and the weather in one corner, on a shade that keeps them readable.
-    public void Over(SKCanvas c, bool asked)
+    public void Over(SKCanvas c)
     {
         locked = false;
         using (var fade = SKShader.CreateLinearGradient(new(0, 300), new(0, 480), [SKColors.Black.WithAlpha(0), SKColors.Black.WithAlpha(0xB4)], SKShaderTileMode.Clamp)) { var p = Draw.Fill(SKColors.White); p.Shader = fade; c.DrawRect(0, 300, 800, 180, p); p.Shader = null; }
-        if (asked && !Timing) { Buttons(c); return; }
         var now = DateTime.Now; string time = Local.BigClock(now); c.Label(time, 26, 454, 72, Draw.Text, true); float x = 26 + Draw.Measure(time, 72, true) + 22;
         if (Timing) { c.Label($"Timer  {TimeSpan.FromSeconds(Math.Ceiling(e!.TimerLeft)):h\\:mm\\:ss}", x, 452, 26, Draw.Accent, true); return; }
         c.Label(now.ToString("dddd, MMMM d"), x, 424, 20, Draw.Text, max: 600 - x); if (d.Sky is { } s) c.Label($"{Local.Degrees(s.Now)}  {WeatherArt.Name(s.Code, s.Day)}", x, 452, 20, Draw.Text, max: 600 - x);
-        if (Offer is not null) TakeOver(c, Offered);
+        if (Offer is not null) TakeOver(c, Offered); else Waiting(c, 620, 446, 780);
+    }
+    /// Which programs have something new, and how much. Not what it says: that is for the Inbox.
+    void Waiting(SKCanvas c, float x, float y, float end)
+    {
+        if (e?.Notices.Fresh is not { Count: > 0 } l) return; foreach (var g in l.GroupBy(n => n.App).OrderByDescending(g => g.Count()))
+        { string n = g.Count().ToString(); float w = 34 + Draw.Measure(n, 20, true) + 16; if (x + w - 16 > end) return; c.AppIcon(InboxPage.Icon(g.First(), e.Redraw), g.Key, SKRect.Create(x, y - 14, 28, 28), Draw.Accent); c.Label(n, x + 34, y + 7, 20, Draw.Text, true); x += w; }
     }
     void Markets(SKCanvas c)
     {
@@ -53,12 +58,6 @@ sealed class Saver(HubData d, Engine? e = null)
     public static readonly SKRect Offered = new(624, 408, 776, 464);
     public bool Takes(int x, int y) => Offer is not null && !Timing && Offered.Contains(x, y);
     public static void TakeOver(SKCanvas c, SKRect r) { c.Box(r, Ui.Draw.Accent, r.Height / 2); c.Glyph(Icons.Play, r.Left + 28, r.MidY, 20, Ui.Draw.OnAccent); c.Label("Watch here", r.Left + 46, r.MidY + 6, 18, Ui.Draw.OnAccent, true); }
-    /// For someone who tapped the clock, instead of the bottom line.
-    public static readonly SKRect Timers = new(24, 408, 164, 464), Lights = new(174, 408, 314, 464), Display = new(324, 408, 464, 464), Pictures = new(474, 408, 614, 464);
-    void Buttons(SKCanvas c)
-    {
-        foreach (var (r, text) in new[] { (Timers, "Timers"), (Lights, "Lights"), (Display, "Display"), (Pictures, Config.Current.SaverPhotos ? "Clock" : "Photos") }) { c.Box(r, Ui.Draw.Raised, r.Height / 2); c.Label(text, r.MidX, r.MidY + 7, 19, Ui.Draw.Text, true, SKTextAlign.Center); } if (Offer is not null) TakeOver(c, Offered);
-    }
     void Line(SKCanvas c, Track? track)
     {
         if (Timing) { c.Label($"Timer  {TimeSpan.FromSeconds(Math.Ceiling(e!.TimerLeft)):h\\:mm\\:ss}", 400, 444, 28, Draw.Accent, true, SKTextAlign.Center); return; }

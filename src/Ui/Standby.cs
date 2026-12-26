@@ -63,7 +63,7 @@ static class Standby
     });
 
     /// Before anyone has signed in: the usual screen saver, so there is only one.
-    public static byte[] SignIn(HubData d) => Render(c => { c.Clear(Draw.Bg); new Saver(d).Paint(c, null, false, true); });
+    public static byte[] SignIn(HubData d) => Render(c => { c.Clear(Draw.Bg); new Saver(d).Paint(c, null, true); });
 
     static bool Running(string name, Func<int, bool> session) { bool any = false; foreach (var p in Process.GetProcessesByName(name)) using (p) try { any |= session(p.SessionId); } catch (InvalidOperationException) { } return any; }
     /// The sign-in clock below, which must let go of the deck before the hub takes it.

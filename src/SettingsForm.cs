@@ -7,7 +7,7 @@ sealed class SettingsForm : Form
 {
     sealed record Choice(string Name, string Do) { public override string ToString() => Name; }
     static Config Now => Config.Current; readonly Engine engine; readonly Action connect; readonly (string Name, string Glyph, Action Build)[] pages; readonly List<Flat> tabs = []; DeckView deck = null!;
-    Sheet p = null!; int at; string macro = ""; bool building;
+    Sheet p = null!; int at; string macro = "", tab = ""; bool building;
     int Wide => this.S(852);
 
     public SettingsForm(Engine engine, Action connect)
@@ -248,11 +248,21 @@ sealed class SettingsForm : Form
         Clean(); p.Next(); p.Head("Screen saver"); Pick("\uE823", "Start after", "Never over a video on the deck.", Minutes("Never", 1, 2, 5, 10, 30), N(g.IdleClockMinutes), v => Now.IdleClockMinutes = (int)D(v), 140);
         Toggle("\uEB9F", "Photos and animations", "Instead of the time, weather and markets.", g.SaverPhotos, v => Now.SaverPhotos = v); Pick("\uE916", "Show each for", "", [.. new[] { 10, 30, 60, 300 }.Select(x => new Choice(x < 60 ? $"{x} seconds" : x == 60 ? "1 minute" : $"{x / 60} minutes", x.ToString()))], g.PhotoSeconds.ToString(), v => Now.PhotoSeconds = int.Parse(v), 140);
         p.Buttons(B("Open the photo folder", "\uE8B7", () => { try { Directory.CreateDirectory(Photos.Folder); Go(Photos.Folder); } catch (Exception x) when (x is IOException or UnauthorizedAccessException) { Log.Write("photos: " + x.Message); } }));
+        p.Head("Tabs"); var names = engine.TabNames; var order = Tabs.Sorted(names); if (order.All(n => n != tab)) tab = order[0]; var box = new Rows { AccessibleName = "Tabs" }; p.Block(box, 34 * 5);
+        void Fill() { order = Tabs.Sorted(names); box.BeginUpdate(); box.Items.Clear(); box.Items.AddRange([.. order.Select(n => new Rows.Row(Tabs.Glyph(n), n, Tabs.Hidden(n) ? "Hidden" : ""))]); box.SelectedIndex = order.IndexOf(tab); box.EndUpdate(); }
+        void Do(Action what) { what(); Keep(); engine.Post(engine.Arrange); Fill(); } Fill(); box.SelectedIndexChanged += (_, _) => { if (box.SelectedIndex >= 0) tab = order[box.SelectedIndex]; };
+        p.Buttons(B("Up", "\uE70E", () => Do(() => Tabs.Move(tab, -1, names))), B("Down", "\uE70D", () => Do(() => Tabs.Move(tab, 1, names))), B("Show or hide", Icons.View, () => Do(() => Tabs.Hide(tab, !Tabs.Hidden(tab), names)))); p.Note("On the deck: hold a tab.");
     }
 
     void HubPage()
     {
-        var g = Now; p.Split(418); p.Head("Alerts"); Pick("\uE9D9", "Tell me when a stock moves", "In a day, and again at each multiple.", [new("Never", "0"), .. new[] { 1, 2, 3, 5, 10 }.Select(x => new Choice(x + "%", x.ToString()))], N(g.PriceAlertPercent), v => Now.PriceAlertPercent = D(v), 100); Toggle("\uEA8F", "Show the camera when somebody rings", "For a doorbell in Home Assistant.", g.DoorbellPopup, v => Now.DoorbellPopup = v);
+        var g = Now; p.Split(418); p.Head("Inbox"); Toggle(Icons.Bell, "Show Windows notifications", "Mail, messages and alerts. They stay on this PC.", g.Notices, v => { if (v) Now.NoticesSeen = DateTimeOffset.Now; Now.Notices = v; Again(); });
+        if (g.Notices)
+        {
+            Pick(Icons.MailBox, "When one arrives", "", [new("Show it for a moment", "text"), new("Only say which program", "app"), new("Only count it on the tab", "count")], g.NoticeCards, v => Now.NoticeCards = v);
+            foreach (var app in g.NoticesHidden.Concat(engine.Notices.Items.Select(n => n.App)).Distinct(StringComparer.OrdinalIgnoreCase).Order().Take(12).ToList()) Toggle(Icons.Apps, app, "", !g.NoticesHidden.Contains(app, StringComparer.OrdinalIgnoreCase), v => Now.NoticesHidden = v ? [.. Now.NoticesHidden.Where(h => !h.Equals(app, StringComparison.OrdinalIgnoreCase))] : [.. Now.NoticesHidden, app]);
+        }
+        p.Head("Alerts"); Pick("\uE9D9", "Tell me when a stock moves", "In a day, and again at each multiple.", [new("Never", "0"), .. new[] { 1, 2, 3, 5, 10 }.Select(x => new Choice(x + "%", x.ToString()))], N(g.PriceAlertPercent), v => Now.PriceAlertPercent = D(v), 100); Toggle("\uEA8F", "Show the camera when somebody rings", "For a doorbell in Home Assistant.", g.DoorbellPopup, v => Now.DoorbellPopup = v);
         p.Head("Weather"); var city = new TextBox { Text = g.City, BackColor = Look.Field, ForeColor = Look.Text, BorderStyle = BorderStyle.FixedSingle, PlaceholderText = "Where this PC is" }; city.Leave += (_, _) => { if (city.Text.Trim() != Now.City) { Now.City = city.Text.Trim(); Keep(); } }; p.Row("\uE707", "City", "", city, 220);
         Pick("\uE9CA", "Units", "", [new("As in Windows", "auto"), new("Metric", "metric"), new("Imperial", "imperial")], g.Units, v => Now.Units = v);
         p.Head("Stocks"); Listed(g.Watchlist, x => new("\uE9D9", x.Name, x.Symbol), l => Now.Watchlist = l, "No stocks", 180, B("Add", Icons.Add, () => { if (Ask("Stock", "Symbol on Yahoo Finance, such as AMD or SHOP.TO", "", "Name", "") is { A.Length: > 0 } r) { Now.Watchlist = [.. Now.Watchlist, new(r.A.ToUpperInvariant(), r.B == "" ? r.A.ToUpperInvariant() : r.B)]; Keep(); Again(); } }));
@@ -264,7 +274,7 @@ sealed class SettingsForm : Form
     void General()
     {
         var g = Now; p.Split(418); p.Head("Start"); p.Row("\uE7E8", "Start with Windows", "", Own(Setup.Autostart, v => Setup.Autostart = v), 46); p.Row("\uE823", "Clock on the sign-in screen", "Windows asks for permission.", Own(Setup.HasSignInClock, v => Setup.SignInClock(v)), 46);
-        Pick(Icons.Home, "Opens with", "", [.. engine.TabNames.Select(t => new Choice(t, t.ToLowerInvariant()))], g.StartPage, v => Now.StartPage = v);
+        Pick(Icons.Home, "Opens with", "", [.. Tabs.Sorted(engine.TabNames).Select(t => new Choice(t, t.ToLowerInvariant()))], g.StartPage, v => Now.StartPage = v);
         p.Head("Files"); p.Row("\uE713", "All settings", "The rest is in config.json.", B("Open", "", () => Go(Config.FilePath)), 100); p.Row("\uE8A5", "Log", "", B("Open", "", () => Go(Log.FilePath)), 100);
         p.Next(); p.Head("Accounts"); p.Row(Icons.Link, "Home Assistant, Discord and more", "", B("Connect", "", connect), 100);
         p.Head("About"); bool newer = Updates.Newer is not null; p.Row("\uE946", $"Knobwave {Updates.Mine}", Updates.Says == "" ? "Not checked yet" : Updates.Says, newer ? B("Get it", "", () => Go(Updates.Page)) : B("Check", "", async () => { await Updates.Look(); if (!IsDisposed && PageName == "General") Again(); }), 100);

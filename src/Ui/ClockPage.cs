@@ -2,14 +2,16 @@ using Knobwave.Deck;
 using SkiaSharp;
 namespace Knobwave.Ui;
 
-/// Big clock with what is playing and quick timers, opened from the header clock. When the deck is left alone it is the screen
-/// saver instead (see Saver). Then the first touch only wakes it, and a locked PC shows nothing but the time.
+/// The quick panel, one tap on the clock away: time, what is playing, brightness, timers and the things used most. When the deck is left alone it is
+/// the screen saver instead (see Saver). Then the first touch only wakes it, and a locked PC shows nothing but the time.
 sealed class ClockPage(Engine e) : Page(e)
 {
     public override string Name => "Clock"; public override bool FullScreen => true;
-    public bool Idle, Locked, Asked; double mediaAt; Track? track; int lastSecond = -1; readonly Saver saver = new(e.Data, e); readonly Photos photos = new(e); public Photos Photos => photos; bool feeding;
+    public bool Idle, Locked; double mediaAt; Track? track; int lastSecond = -1; readonly Saver saver = new(e.Data, e); readonly Photos photos = new(e); public Photos Photos => photos; bool feeding, sliding;
+    /// It covers the deck by itself: nobody opened it.
+    public bool Resting => Idle || Locked;
     static readonly int[] minutes = [5, 15, 25, 60];
-    public override void Enter() { mediaAt = 0; }
+    public override void Enter() { mediaAt = 0; sliding = false; }
     public override void Leave() { photos.Run(false); if (feeding) E.Data.Wanted = E.Data.Passing = feeding = false; }
     public override int WaitMs => Math.Min(E.TimerEnds > 0 ? 200 : 3000, photos.WaitMs);
     /// An animation keeps moving on a dimmed deck, only slower.
@@ -18,44 +20,63 @@ sealed class ClockPage(Engine e) : Page(e)
     public override bool Tick()
     {
         if (!Locked && Engine.Now - mediaAt > 2.9) { mediaAt = Engine.Now; _ = Media.Current().ContinueWith(t => { if (t.Status == TaskStatus.RanToCompletion && t.Result?.Title != track?.Title | t.Result?.Playing != track?.Playing) E.Post(() => { track = t.Result; E.Redraw(); }); }); }
-        bool feed = (Saving || Locked) && E.Shade != Shade.Dark; if (feed != feeding) { E.Data.Passing = feed; E.Data.Wanted = feeding = feed; } // prices and headlines, but not for a dark screen
+        bool feed = Resting && E.Shade != Shade.Dark; if (feed != feeding) { E.Data.Passing = feed; E.Data.Wanted = feeding = feed; } // prices and headlines, but not for a dark screen
         photos.Run(feed && !Locked && Config.Current.SaverPhotos); if (photos.Tick()) return true;
-        if ((Saving || Locked) && saver.Tick()) return true;
+        if (Resting && saver.Tick()) return true;
         int left = (int)E.TimerLeft; if (E.TimerEnds > 0 && left != lastSecond) { lastSecond = left; return true; }
         return false;
     }
-    static readonly SKRect Offered = new(420, 292, 570, 340);
-    static SKRect Timer(int i) => SKRect.Create(24 + i * 100, 404, 92, 56);
 
+    // From top to bottom: the time, what plays, brightness, timers, buttons.
+    static readonly SKRect Shut = new(716, 12, 788, 76), Player = new(12, 92, 788, 196), Offered = new(400, 120, 552, 168), Bright = new(12, 208, 788, 268), Bar = new(72, 230, 700, 246);
+    static SKRect Timer(int i) => SKRect.Create(12 + i * 196, 280, 188, 60); static readonly SKRect Cancel = new(12, 280, 788, 340);
+    static SKRect Tile(int i) => SKRect.Create(12 + i * 111.8f, 352, 105, 116);
+    List<(string Glyph, string Name, bool On, Action Do)> Tiles()
+    {
+        bool mute = E.Audio.State.Mic is { Muted: true }; var g = Config.Current;
+        return [(mute ? Icons.MicOff : Icons.Mic, mute ? "Mic is off" : "Mic is on", mute, () => Actions.Run(E, "mutemic")), (Icons.Volume, "Output", false, () => Actions.Run(E, "output")), (Icons.Bulb, "Lights", false, E.OpenLights), (Icons.Tv, "Display", false, E.OpenDisplay),
+            (Icons.Apps, "Tabs", false, () => E.OpenTabs()), ("\uEB9F", "Photos", g.SaverPhotos, Switch), (Icons.Moon, "Saver", false, E.Save)];
+    }
     public override void Paint(SKCanvas c)
     {
-        c.Clear(Draw.Bg); if (Saving) { if (photos.Any) { photos.Paint(c); saver.Over(c, Asked); } else saver.Paint(c, track, Asked); return; }
-        if (Locked) { saver.Paint(c, null, false, true); return; }
-        var now = DateTime.Now; bool media = track is not null; const float y = 180;
-        c.Label(Local.BigClock(now), 400, y, 150, Draw.Text, true, SKTextAlign.Center);
-        c.Label(now.ToString("dddd, MMMM d") + (E.Data.Temperature is { } t ? "   " + Local.Degrees(t) : ""), 400, y + 48, 26, Draw.Dim, false, SKTextAlign.Center);
-        if (media)
+        c.Clear(Draw.Bg); if (Saving) { if (photos.Any) { photos.Paint(c); saver.Over(c); } else saver.Paint(c, track); return; }
+        if (Locked) { saver.Paint(c, null, true); return; }
+        var now = DateTime.Now; string time = Local.BigClock(now); c.Label(time, 20, 68, 60, Draw.Text, true); float x = 20 + Draw.Measure(time, 60, true) + 20; c.Label(now.ToString("dddd, MMMM d"), x, 42, 20, Draw.Text, max: 700 - x);
+        if (E.Data.Sky is { } s) c.Label($"{Local.Degrees(s.Now)}  {WeatherArt.Name(s.Code, s.Day)}", x, 68, 18, Draw.Dim, max: 700 - x); c.Box(Shut, Draw.Raised); c.Glyph(Icons.Close, Shut.MidX, Shut.MidY, 22, Draw.Text);
+
+        c.Box(Player, Draw.Panel);
+        if (track is { } k)
         {
-            var k = track!; c.Box(new SKRect(24, 260, 776, 372), Draw.Panel, 16); if (k.Art is not null) { c.Save(); using var rr = new SKRoundRect(new SKRect(36, 272, 124, 360), 8); c.ClipRoundRect(rr, antialias: true); c.AppIcon(k.Art, k.Title, new SKRect(36, 272, 124, 360), Draw.Accent); c.Restore(); }
-            float x = k.Art is null ? 48 : 144; float end = 570; if (E.Offer is not null) { Saver.TakeOver(c, Offered); end = Offered.Left - 12; } c.Label(k.Title, x, 310, 22, Draw.Text, true, max: end - x); c.Label(k.Artist, x, 340, 18, Draw.Dim, max: end - x);
-            c.Glyph(Icons.Previous, 610, 316, 26, Draw.Text); c.DrawCircle(676, 316, 32, Draw.Fill(Draw.Accent)); c.Glyph(k.Playing ? Icons.Pause : Icons.Play, 676, 316, 26, Draw.OnAccent); c.Glyph(Icons.Skip, 742, 316, 26, Draw.Text);
+            var art = SKRect.Create(24, 104, 80, 80); if (k.Art is not null) { c.Save(); using var rr = new SKRoundRect(art, 8); c.ClipRoundRect(rr, antialias: true); c.AppIcon(k.Art, k.Title, art, Draw.Accent); c.Restore(); }
+            float left = k.Art is null ? 32 : 120, end = 560; if (E.Offer is not null) { Saver.TakeOver(c, Offered); end = Offered.Left - 12; } c.Label(k.Title, left, k.Artist == "" ? 151 : 140, 21, Draw.Text, true, max: end - left); c.Label(k.Artist, left, 168, 17, Draw.Dim, max: end - left);
         }
-        if (E.TimerEnds > 0) { c.Box(new SKRect(24, 404, 416, 460), Draw.Accent); c.Label($"{TimeSpan.FromSeconds(Math.Ceiling(E.TimerLeft)):h\\:mm\\:ss}   tap to cancel", 220, 440, 22, Draw.OnAccent, true, SKTextAlign.Center); }
-        else for (int i = 0; i < 4; i++) { var r = Timer(i); c.Box(r, Draw.Raised); c.Label($"{minutes[i]} min", r.MidX, r.MidY + 7, 18, Draw.Text, true, SKTextAlign.Center); }
-        string[] b = ["Lights", "Display", "Close"]; for (int i = 0; i < 3; i++) { var r = SKRect.Create(440 + i * 115, 404, 106, 56); c.Box(r, Draw.Raised); c.Label(b[i], r.MidX, 439, 18, Draw.Text, true, SKTextAlign.Center); }
+        else { c.Label("Nothing is playing", 32, 150, 19, Draw.Dim, max: 350); if (E.Offer is not null) Saver.TakeOver(c, Offered); }
+        var ink = track is null ? Draw.Dim : Draw.Text; c.Glyph(Icons.Previous, 604, 144, 26, ink); c.DrawCircle(672, 144, 32, Draw.Fill(track is null ? Draw.Raised : Draw.Accent)); c.Glyph(track is { Playing: true } ? Icons.Pause : Icons.Play, 672, 144, 26, track is null ? Draw.Dim : Draw.OnAccent); c.Glyph(Icons.Skip, 740, 144, 26, ink);
+
+        int b = Config.Current.ScreenBrightness; c.Box(Bright, Draw.Panel); c.Glyph("\uE706", 42, 238, 24, Draw.Accent); c.Box(Bar, Draw.Line, 8); float at = Bar.Left + Bar.Width * (b - 25) / 75f; c.Box(new SKRect(Bar.Left, Bar.Top, Math.Max(at, Bar.Left + 16), Bar.Bottom), Draw.Accent, 8); c.DrawCircle(at, Bar.MidY, 15, Draw.Fill(Draw.Text)); c.Label($"{b}%", 772, 245, 19, Draw.Text, true, SKTextAlign.Right);
+
+        if (E.TimerEnds > 0) { c.Box(Cancel, Draw.Accent); c.Label($"{TimeSpan.FromSeconds(Math.Ceiling(E.TimerLeft)):h\\:mm\\:ss}   tap to cancel", Cancel.MidX, Cancel.MidY + 8, 22, Draw.OnAccent, true, SKTextAlign.Center); }
+        else for (int i = 0; i < 4; i++) { var r = Timer(i); c.Box(r, Draw.Raised); c.Glyph("\uE916", r.Left + 48, r.MidY, 20, Draw.Accent); c.Label($"{minutes[i]} min", r.Left + 72, r.MidY + 7, 19, Draw.Text, true); }
+        var tiles = Tiles(); for (int i = 0; i < tiles.Count; i++) { var r = Tile(i); var (glyph, name, on, _) = tiles[i]; c.Box(r, on ? Draw.Accent : Draw.Raised); c.Glyph(glyph, r.MidX, r.Top + 46, 32, on ? Draw.OnAccent : Draw.Accent); c.Label(name, r.MidX, r.Bottom - 17, 16, on ? Draw.OnAccent : Draw.Text, true, SKTextAlign.Center, r.Width - 8); }
     }
     void Switch()
     {
-        var g = Config.Current; g.SaverPhotos = !g.SaverPhotos; Config.Save(); if (!g.SaverPhotos) return;
-        try { Directory.CreateDirectory(Photos.Folder); if (!Photos.Has) E.Toast("Add photos to " + Photos.FolderName, 6); } catch (Exception x) when (x is IOException or UnauthorizedAccessException) { E.Toast("The photo folder cannot be opened", 4); }
+        var g = Config.Current; g.SaverPhotos = !g.SaverPhotos; Config.Save(); if (!g.SaverPhotos) { E.Toast("Screen saver: clock"); return; }
+        try { Directory.CreateDirectory(Photos.Folder); if (!Photos.Has) E.Toast("Add photos to " + Photos.FolderName, 6); else E.Toast("Screen saver: photos"); } catch (Exception x) when (x is IOException or UnauthorizedAccessException) { E.Toast("The photo folder cannot be opened", 4); }
     }
     public override void Touch(TouchEvent t)
     {
+        if (!Resting && (sliding || t.Phase == TouchPhase.Down && Bright.Contains(t.X, t.Y)))
+        {
+            sliding = t.Phase != TouchPhase.Up; if (!sliding) { Config.Save(); return; }
+            int v = 25 + (int)Math.Round(Math.Clamp((t.X - Bar.Left) / Bar.Width, 0, 1) * 15) * 5; if (v != Config.Current.ScreenBrightness) { Config.Current.ScreenBrightness = v; E.Brightness(); E.Redraw(); } return;
+        }
         if (t.Phase != TouchPhase.Down) return; E.Redraw();
-        if (Idle || Locked) { if (Saving && saver.Takes(t.X, t.Y)) E.TakeOver(); else if (Saving && Asked && Saver.Timers.Contains(t.X, t.Y)) Idle = Asked = false; else if (Saving && Asked && Saver.Lights.Contains(t.X, t.Y)) E.OpenLights(); else if (Saving && Asked && Saver.Display.Contains(t.X, t.Y)) E.OpenDisplay(); else if (Saving && Asked && E.TimerEnds <= 0 && Saver.Pictures.Contains(t.X, t.Y)) Switch(); else if (!Locked) E.Back(); return; }
-        if (track is not null && E.Offer is not null && Offered.Contains(t.X, t.Y)) E.TakeOver();
-        else if (track is not null && t.Y is > 260 and < 372 && t.X > 575) { if (t.X < 640) Media.Previous(); else if (t.X < 712) Media.PlayPause(); else Media.Next(); mediaAt = Engine.Now - 2.4; }
-        else if (t.Y > 396) { if (t.X > 668) E.Back(); else if (t.X > 550) E.OpenDisplay(); else if (t.X > 430) E.OpenLights(); else if (E.TimerEnds > 0) E.StartTimer(0); else E.StartTimer(minutes[Math.Clamp((t.X - 24) / 100, 0, 3)] * 60); }
+        if (Resting) { if (Saving && saver.Takes(t.X, t.Y)) E.TakeOver(); else if (!Locked) E.Back(); return; }
+        if (Shut.Contains(t.X, t.Y) || t.Y < 88 && t.X > 700) E.Back();
+        else if (Player.Contains(t.X, t.Y)) { if (E.Offer is not null && Offered.Contains(t.X, t.Y)) E.TakeOver(); else if (t.X > 570) { if (t.X < 638) Media.Previous(); else if (t.X < 706) Media.PlayPause(); else Media.Next(); mediaAt = Engine.Now - 2.4; } }
+        else if (Cancel.Contains(t.X, t.Y)) { if (E.TimerEnds > 0) E.StartTimer(0); else for (int i = 0; i < 4; i++) if (Timer(i).Contains(t.X, t.Y)) E.StartTimer(minutes[i] * 60); }
+        else { var tiles = Tiles(); for (int i = 0; i < tiles.Count; i++) if (Tile(i).Contains(t.X, t.Y)) { tiles[i].Do(); return; } }
     }
 }
 static class Themes

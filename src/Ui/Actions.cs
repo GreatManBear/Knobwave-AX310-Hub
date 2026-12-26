@@ -15,11 +15,11 @@ static class Actions
     public static readonly Item[] All =
     [
         new("playpause", "Play / pause", Icons.Play), new("next", "Next track", Icons.Skip), new("previous", "Previous track", Icons.Previous), new("mutemic", "Microphone", Icons.Mic), new("mutepc", "Mute the PC", Icons.Mute), new("output", "Switch sound output", Icons.Volume), new("presets", "Sound presets", "\uE9E9"), new("nextpreset", "Next sound preset", "\uE9E9"),
-        new("timer:5", "5 minute timer", "\uE916"), new("timer:25", "25 minute focus", "\uE916"), new("stopwatch", "Stopwatch", "\uE916"), new("clock", "Clock", "\uE823"), new("lights", "Lights", Icons.Bulb), new("display", "Display", Icons.Tv), new("clean", "Clean screen", Icons.Clean), new("coin", "Flip a coin", "\uE8EF"), new("dice", "Roll a die", "\uF158"),
+        new("timer:5", "5 minute timer", "\uE916"), new("timer:25", "25 minute focus", "\uE916"), new("stopwatch", "Stopwatch", "\uE916"), new("clock", "Quick panel", "\uE823"), new("lights", "Lights", Icons.Bulb), new("display", "Display", Icons.Tv), new("clean", "Clean screen", Icons.Clean), new("coin", "Flip a coin", "\uE8EF"), new("dice", "Roll a die", "\uF158"),
         new("screenshot", "Screenshot", Icons.Snip), new("keys:Win+V", "Clipboard history", "\uE77F"), new("keys:Win+D", "Show the desktop", "\uE7F4"), new("keys:Win+.", "Emoji", "\uE76E"), new("keys:Win+Alt+R", "Record the game", "\uE7C8"), new("taskmgr.exe", "Task Manager", Icons.Gauge), new("ms-settings:", "Settings", "\uE713"),
         new("lock", "Lock the PC", Icons.Lock), new("screensoff", "Screens off", Icons.Moon), new("chrome", "Watch the PC's video here", Icons.Tv),
         new("discord:join", "Rejoin Discord call", "\uE717"), new("discord:leave", "Leave Discord call", "\uE778"), new("discord:mute", "Mute in Discord", Icons.Mic), new("discord:deafen", "Deafen in Discord", Icons.Mute),
-        new("deals", "Deals", "\uE719"), new("tab:mixer", "Mixer", Icons.Volume), new("tab:video", "Video", Icons.Play), new("tab:hub", "Hub", Icons.Globe), new("tab:home", "Home", Icons.Home), new("tab:security", "Security", Icons.Shield), new("tab:pc", "PC", Icons.Pc), new("tab:apps", "Apps", Icons.Apps),
+        new("mail", "New mail", Icons.MailBox), new("deals", "Deals", "\uE719"), new("tab:mixer", "Mixer", Icons.Volume), new("tab:video", "Video", Icons.Play), new("tab:hub", "Hub", Icons.Globe), new("tab:home", "Home", Icons.Home), new("tab:security", "Security", Icons.Shield), new("tab:pc", "PC", Icons.Pc), new("tab:apps", "Apps", Icons.Apps), new("tab:inbox", "Inbox", Icons.Bell),
     ];
     public static bool IsProgram(string what) => Kind(what) == "";
     /// "timer:5" is a timer first, although it is also on the list above.
@@ -41,6 +41,7 @@ static class Actions
         if (what == "stopwatch" && watch.Elapsed > TimeSpan.Zero) return (Clock(watch.Elapsed), watch.IsRunning ? "Tap to stop" : "Tap to clear", watch.IsRunning);
         if (what.StartsWith("timer:") && e.TimerEnds > 0 && e.TimerFrom == what) return (Clock(TimeSpan.FromSeconds(Math.Ceiling(e.TimerLeft))), "Tap to cancel", true);
         if (what == "mutemic") return (null, e.Audio.State.Mic is { Muted: true } ? "Mic is muted" : "Mic is on", e.Audio.State.Mic is { Muted: true });
+        if (what is "mail" or "tab:inbox" && e.Notices.Fresh.Count(n => what != "mail" || n.Mail) is > 0 and var fresh) return (null, what == "mail" ? $"{fresh} new mail" : $"{fresh} new", true);
         if (what == "mutepc" && e.Audio.State.Master is { Muted: true }) return (null, "PC is muted", true);
         if (what == "output") return (null, e.Audio.State.Outputs.FirstOrDefault(o => o.IsDefault)?.Name, false);
         if (what.StartsWith("preset:") && e.Audio.Chosen.Equals(what[7..], StringComparison.OrdinalIgnoreCase)) return (null, null, true); if (what is "presets" or "nextpreset" && e.Audio.Chosen != "") return (null, e.Audio.Chosen, false);
@@ -65,7 +66,7 @@ static class Actions
             case "output":
                 var o = e.Audio.State.Outputs; if (o.Count < 2) { e.Toast("There is only one sound output"); return; } int at = 0; while (at < o.Count && !o[at].IsDefault) at++; var to = o[(at + 1) % o.Count]; e.Audio.SetDefault(to.Id, false); e.Toast(to.Device == "" ? to.Name : $"{to.Name}, {to.Device}", 2.5); return;
             case "playpause": e.PlayPause(); return; case "next": Media.Next(); e.Toast("Next track"); return; case "previous": Media.Previous(); e.Toast("Previous track"); return;
-            case "chrome": e.TakeOver(); return; case "lock": Power.LockWorkStation(); return; case "screensoff": Power.ScreensOff(); return; case "clock": e.OpenClock(); return; case "lights": e.OpenLights(); return; case "deals": e.OpenDeals(); return; case "display": e.OpenDisplay(); return; case "clean": e.Clean(); return;
+            case "chrome": e.TakeOver(); return; case "lock": Power.LockWorkStation(); return; case "screensoff": Power.ScreensOff(); return; case "clock": e.OpenClock(); return; case "lights": e.OpenLights(); return; case "deals": e.OpenDeals(); return; case "mail": e.OpenInbox(InboxPage.Mail); return; case "display": e.OpenDisplay(); return; case "clean": e.Clean(); return;
             case "discord:join": Tell(e, e.Discord.Rejoin()); return; case "discord:leave": Tell(e, e.Discord.Leave()); return; case "discord:mute": Tell(e, e.Discord.Mute()); return; case "discord:deafen": Tell(e, e.Discord.Deafen()); return;
             case "screenshot": Open(e, "ms-screenclip:"); return;
             case "stopwatch": if (watch.IsRunning) watch.Stop(); else if (watch.Elapsed > TimeSpan.Zero) watch = new(); else watch.Start(); return;
