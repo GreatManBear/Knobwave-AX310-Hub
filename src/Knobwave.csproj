@@ -8,7 +8,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>Knobwave</RootNamespace>
     <AssemblyName>Knobwave</AssemblyName>
-    <Version>1.4.0</Version>
+    <Version>1.4.1</Version>
     <Product>Knobwave - AX310 Hub</Product>
     <ApplicationIcon>..\installer\knobwave.ico</ApplicationIcon>
     <AssemblyTitle>Knobwave - AX310 Hub</AssemblyTitle>

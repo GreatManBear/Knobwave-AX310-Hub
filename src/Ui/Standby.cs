@@ -28,33 +28,42 @@ static class Standby
         using var pix = s.PeekPixels(); using var j = pix.Encode(new SKJpegEncoderOptions(90, SKJpegEncoderDownsample.Downsample420, SKJpegEncoderAlphaOption.Ignore)); return j.ToArray();
     }
 
-    /// The picture left on the deck. standby.jpg or standby.png in the settings folder replaces the built-in one; with photos as the screen saver it is one of those.
+    public static readonly (string Name, string Value)[] Screens = [("Off", "dark"), ("Night picture", "picture"), ("A photo from the screen saver", "photo"), ("My own picture", "own")], Lamps = [("Off", "off"), ("Rings in one colour", "colour"), ("Keep the pattern", "keep")];
+    static readonly string[] own = ["standby.jpg", "standby.png"]; public static bool HasOwn => own.Any(n => File.Exists(Path.Combine(Config.Dir, n)));
+    /// Takes a copy, so the original may be moved.
+    public static bool Own(string file)
+    {
+        string to = Path.GetExtension(file).ToLowerInvariant() == ".png" ? own[1] : own[0];
+        try { using (var img = SKImage.FromEncodedData(File.ReadAllBytes(file))) if (img is null) return false; File.Copy(file, Path.Combine(Config.Dir, to), true); File.Delete(Path.Combine(Config.Dir, to == own[0] ? own[1] : own[0])); return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Write("own picture: " + e.Message); return false; }
+    }
+
+    static int turn;
+    /// Leaves the deck the way it was asked for: when the PC goes off or to sleep, at signing out and at closing.
+    public static void Leave(IDeck deck, string why)
+    {
+        Interlocked.Increment(ref turn); var g = Config.Current; var c = Themes.Ring; deck.Rest(g.WhenOff == "dark" ? null : Picture(why), g.LightsWhenOff, c.Red, c.Green, c.Blue);
+    }
+    /// The same for a few seconds, unless the PC really goes off meanwhile.
+    public static async Task Try(IDeck deck, double seconds = 8) { await Task.Run(() => Leave(deck, "PC is off")); int mine = turn; await Task.Delay(TimeSpan.FromSeconds(seconds)); if (mine == turn) deck.Unrest(); }
+
+    /// The picture that stays up.
     public static byte[] Picture(string caption) => Render(c =>
     {
-        foreach (var n in new[] { "standby.jpg", "standby.png" })
+        string kind = Config.Current.WhenOff;
+        if (kind == "own") foreach (var n in own)
             try
             {
                 string f = Path.Combine(Config.Dir, n); if (!File.Exists(f) || SKImage.FromEncodedData(File.ReadAllBytes(f)) is not { } img) continue;
                 using (img) { float k = Math.Max(800f / img.Width, 480f / img.Height), w = img.Width * k, h = img.Height * k; c.Clear(SKColors.Black); c.DrawImage(img, SKRect.Create((800 - w) / 2, (480 - h) / 2, w, h), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear)); return; }
             }
             catch (Exception e) { Log.Write($"{n}: {e.Message}"); }
-        if (Config.Current.SaverPhotos && Photos.Leave() is { } left && SKImage.FromEncodedData(left) is { } photo) using (photo) { c.DrawImage(photo, 0, 0); return; }
+        if (kind == "photo" && Photos.Leave() is { } left && SKImage.FromEncodedData(left) is { } photo) using (photo) { c.DrawImage(photo, 0, 0); return; }
         Scene(c); c.Label(caption, 400, 236, 34, Draw.Text, true, SKTextAlign.Center);
     });
 
-    public static byte[] SignIn(HubData d) => Render(c =>
-    {
-        Scene(c); var now = DateTime.Now;
-        c.Label(Local.BigClock(now), 400, 216, 150, Draw.Text, true, SKTextAlign.Center);
-        c.Label(now.ToString("dddd, MMMM d") + (d.Temperature is { } t ? "   " + Local.Degrees(t) : ""), 400, 264, 26, Draw.Text, false, SKTextAlign.Center);
-        var q = d.Watch.Take(4).ToList();
-        for (int i = 0; i < q.Count; i++)
-        {
-            float x = 400 + (i - (q.Count - 1) / 2f) * 190; double ch = q[i].ChangePercent;
-            c.Label(q[i].Name, x, 398, 17, Draw.Dim, true, SKTextAlign.Center); c.Label(q[i].Price.ToString(q[i].Price < 10 ? "0.0000" : q[i].Price < 10000 ? "N2" : "N0"), x, 428, 24, Draw.Text, true, SKTextAlign.Center);
-            c.Label((ch < 0 ? "−" : "+") + $"{Math.Abs(ch):0.00}%", x, 454, 17, ch < 0 ? Draw.Down : Draw.Up, true, SKTextAlign.Center);
-        }
-    });
+    /// Before anyone has signed in: the usual screen saver, so there is only one.
+    public static byte[] SignIn(HubData d) => Render(c => { c.Clear(Draw.Bg); new Saver(d).Paint(c, null, false, true); });
 
     static bool Running(string name, Func<int, bool> session) { bool any = false; foreach (var p in Process.GetProcessesByName(name)) using (p) try { any |= session(p.SessionId); } catch (InvalidOperationException) { } return any; }
     /// The sign-in clock below, which must let go of the deck before the hub takes it.
@@ -72,7 +81,7 @@ static class Standby
         while (!Hub())
         {
             // Signed in, but the hub was not set to start: leave the picture and stop.
-            if (Running("explorer", s => s != 0)) { if (desktop < 0) desktop = Engine.Now; else if (Engine.Now - desktop > 60) { deck.Rest(Picture("Knobwave is closed")); break; } } else desktop = -1;
+            if (Running("explorer", s => s != 0)) { if (desktop < 0) desktop = Engine.Now; else if (Engine.Now - desktop > 60) { Leave(deck, "Knobwave is closed"); break; } } else desktop = -1;
             if (!deck.Connected) { lit = false; minute = -1; }
             else
             {

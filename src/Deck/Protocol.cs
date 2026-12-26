@@ -1,4 +1,4 @@
-﻿namespace Knobwave.Deck;
+namespace Knobwave.Deck;
 
 /// Wire format of the AX310 control interface (07CA:1310).
 /// Protocol facts from https://github.com/christianparpart/ax310 (Apache-2.0), see NOTICE.md.
@@ -79,6 +79,9 @@ static class Protocol
     public static int Taken(byte[] order) => order[2] != 0x10 ? -1 : order[3] switch { 0xC0 => 9, 0xE0 => 0, _ => -1 };
 
     public static IEnumerable<byte[]> LightsOff() => [Wave(false, 32, 1, 0, StripLight(0), 0, 0, 0), AllRings(0, 0, 0), Block(0, 96, Steady, 0, 0, 0, 0)];
+
+    /// The orders for a deck that is left alone. The colour of the rings comes last: the deck falls back on it when the USB signal goes.
+    public static IEnumerable<byte[]> Leaving(bool picture, string lights, byte r, byte g, byte b) => [.. lights == "keep" ? [] : LightsOff(), .. lights == "colour" ? new[] { AllRings(r, g, b) } : [], Display(picture ? (byte)35 : (byte)0xFF)];
 
     /// The deck stores its settings for the next power-on. It clears the register when it has.
     public const byte Keep = 0x0F; public static byte[] Save => Set(Keep, 2);

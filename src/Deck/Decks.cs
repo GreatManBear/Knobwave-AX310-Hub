@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using HidSharp;
 namespace Knobwave.Deck;
 
@@ -20,8 +20,8 @@ public interface IDeck : IDisposable
     bool Align { get => false; set { } }
     /// Has the deck light its rings in this colour by itself when it powers on. Black for none.
     void StartLights(byte r, byte g, byte b) { }
-    /// Leaves this picture up, dimmed and with the lights off, and ignores everything else until Unrest.
-    void Rest(byte[] jpeg) { }
+    /// Leaves this picture up, dimmed, or none and a dark screen; the lights "off", "keep" as they are, or "colour" for the rings. Everything else is ignored until Unrest.
+    void Rest(byte[]? jpeg, string lights, byte r, byte g, byte b) { }
     void Unrest() { }
     /// The deck's own sockets. Null until ReadSound has been answered; a DeckSoundRead event follows.
     DeckSound? Sound => null; void ReadSound() { }
@@ -169,14 +169,14 @@ public sealed class UsbDeck : IDeck
         catch (Exception e) { Log.Write("frame dropped: " + e.Message); Thread.Sleep(100); }
     }
 
-    public void Rest(byte[] jpeg)
+    public void Rest(byte[]? jpeg, string lights, byte r, byte g, byte b)
     {
         lock (frame)
         {
-            if (!Connected) return; resting = KeepPicture = true; features.Clear(); Put(jpeg);
-            try { using var timer = new Ui.PreciseTimer(); foreach (var f in Protocol.LightsOff().Append(Protocol.Display(35))) Give(f, timer); } catch (Exception e) { Log.Write("standby: " + e.Message); }
+            if (!Connected) return; resting = KeepPicture = true; features.Clear(); if (jpeg is not null) Put(jpeg);
+            try { using var timer = new Ui.PreciseTimer(); foreach (var f in Protocol.Leaving(jpeg is not null, lights, r, g, b)) Give(f, timer); } catch (Exception e) { Log.Write("standby: " + e.Message); }
         }
-        Log.Write("standby picture sent");
+        Log.Write($"left on the deck: {(jpeg is null ? "dark" : "a picture")}, lights {lights}");
     }
     public void Unrest()
     {
@@ -288,6 +288,7 @@ public sealed class ShotDeck : IDeck
     public volatile byte[]? Last; public int Frames; public int[] Knobs { get; set; } = []; public string Start = ""; public void StartLights(byte r, byte g, byte b) => Start += $"{r:X2}{g:X2}{b:X2} "; public DeckSound? Sound { get; private set; } = new(17, 17, 30); public void SetSound(DeckLevel l, int v) => Sound = Sound!.With(l, v);
     public void Raise(DeckEvent e) => Event?.Invoke(e);
     public void SendFrame(byte[] jpeg) { Last = jpeg; Interlocked.Increment(ref Frames); }
+    public byte[]? Rested; public string RestLights = ""; public void Rest(byte[]? jpeg, string lights, byte r, byte g, byte b) => (Rested, RestLights) = (jpeg, lights); public void Unrest() => RestLights = "";
     public volatile int Level; public void Send(byte[] feature) { if (feature[1] == 1 && feature[2] == 0x0A) Level = feature[3]; }
     public void Dispose() { }
 }

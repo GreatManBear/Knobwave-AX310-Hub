@@ -164,9 +164,16 @@ sealed class SettingsForm : Form
         var g = Now; Color Of(SkiaSharp.SKColor c) => Color.FromArgb(c.Red, c.Green, c.Blue); var theme = Of(Themes.Current.Colour); (string, string, Color)[] all = [.. colours.Select((c, i) => (c, colourNames[i], c == "" ? theme : ColorTranslator.FromHtml(c)))];
         void Zone(string glyph, string name, string[] effects, string now, Action<string> set, string colour, Action<string> setColour)
         {
-            p.Card(); now = LightShow.Known(now, effects); Pick(glyph, name, "", [.. effects.Select(e => new Choice(e == "Page" ? "Show the page" : e, e))], now, v => { bool had = LightShow.HasColour(now); set(v); if (LightShow.HasColour(v) != had) Again(); now = v; }, 200, true); if (LightShow.HasColour(now)) Colours("Colour", all, colour, setColour); p.End();
+            now = LightShow.Known(now, effects); Pick(glyph, name, "", [.. effects.Select(e => new Choice(e == "Page" ? "Show the page" : e, e))], now, v => { bool had = LightShow.HasColour(now); set(v); if (LightShow.HasColour(v) != had) Again(); now = v; }, 200, true); if (LightShow.HasColour(now)) Colours("Colour", all, colour, setColour);
         }
         p.Split(418); p.Head("Effects"); Zone("\uE895", "Knob rings", LightShow.RingEffects, g.RingLights, v => Now.RingLights = v, g.RingColour, v => Now.RingColour = v); Zone("\uE815", "Buttons", LightShow.ButtonEffects, g.ButtonLights, v => Now.ButtonLights = v, g.ButtonColour, v => Now.ButtonColour = v); Zone("\uE781", "Light strip", LightShow.StripEffects, g.LightStrip, v => Now.LightStrip = v, g.StripColour, v => Now.StripColour = v);
+        p.Head("When the PC is off"); Pick(Icons.Bulb, "Lights", "", [.. Standby.Lamps.Select(x => new Choice(x.Name, x.Value))], g.LightsWhenOff, v => Now.LightsWhenOff = v, 230);
+        Pick(Icons.Tv, "Screen", "", [.. Standby.Screens.Select(x => new Choice(x.Name, x.Value))], g.WhenOff, v =>
+        {
+            if (v == "own") { using var f = new OpenFileDialog { Title = "Choose a picture", Filter = "Pictures|*.jpg;*.jpeg;*.png" }; if (f.ShowDialog(this) != DialogResult.OK || !Standby.Own(f.FileName)) { Again(); return; } } Now.WhenOff = v;
+        }, 230);
+        Flat test = null!; test = B("Try it", "", async () => { test.Enabled = false; await Standby.Try(engine.Deck); if (!test.IsDisposed) test.Enabled = true; }); p.Row(Icons.Play, "Show it for 8 seconds", "", test, 90);
+        p.Note("Also while it sleeps, and when Knobwave is closed. If the PC cuts USB power, the deck may show its own logo and lights instead.");
         p.Next(); p.Head("All lights"); Slide(Icons.Speed, "Speed", "", 1, 10, 1, g.LightSpeed, v => v.ToString(), v => Now.LightSpeed = v, null, true); Slide("\uE706", "Brightness", "", 10, 100, 5, g.LightBrightness, v => v + "%", v => Now.LightBrightness = v, null, true);
         Colours("Theme", [.. Themes.All.Select(t => (t.Name, t.Name, Of(t.Colour)))], Themes.Current.Name, v => { Now.Theme = v; Again(); });
         Toggle(Icons.Mic, "Red strip while the microphone is muted", "", g.RedWhenMuted, v => Now.RedWhenMuted = v, true); Toggle(Icons.PowerGlyph, "Light up when the deck powers on", "Before Knobwave runs. Stored on the deck.", g.StartLights, v => { Now.StartLights = v; var s = Themes.Start; Task.Run(() => engine.Deck.StartLights(s.Red, s.Green, s.Blue)); });

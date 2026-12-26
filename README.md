@@ -22,7 +22,8 @@ app makes it usable without the original one.
 - **Macros:** several keys, texts, waits and actions in a row, once or repeated, on a button or a tile. Keys are sent
   through Windows like any program does; repeating macros do not run while a game is in front.
 - **Discord:** buttons to rejoin the last voice channel, leave, mute or deafen.
-- **Lights:** effects for the knob rings, buttons and strip.
+- **Lights:** effects for the knob rings, buttons and strip. What the lights and the screen do while the PC is off:
+  nothing, a picture, one colour, or carry on.
 - **Display:** brightness, when and how far to dim, and a 20 second touch lock for cleaning. After a minute a
   clock, or your own photos and GIFs. Off when the PC's screens are off.
 
