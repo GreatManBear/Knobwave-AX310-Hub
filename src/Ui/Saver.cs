@@ -22,6 +22,16 @@ sealed class Saver(Engine e)
         }
         Markets(c); if (asked && e.TimerEnds <= 0) Buttons(c); else Line(c, track);
     }
+    /// Over a photo: the time, the date and the weather in one corner, on a shade that keeps them readable.
+    public void Over(SKCanvas c, bool asked)
+    {
+        using (var fade = SKShader.CreateLinearGradient(new(0, 300), new(0, 480), [SKColors.Black.WithAlpha(0), SKColors.Black.WithAlpha(0xB4)], SKShaderTileMode.Clamp)) { var p = Draw.Fill(SKColors.White); p.Shader = fade; c.DrawRect(0, 300, 800, 180, p); p.Shader = null; }
+        if (asked && e.TimerEnds <= 0) { Buttons(c); return; }
+        var now = DateTime.Now; string time = Local.BigClock(now); c.Label(time, 26, 454, 72, Draw.Text, true); float x = 26 + Draw.Measure(time, 72, true) + 22;
+        if (e.TimerEnds > 0) { c.Label($"Timer  {TimeSpan.FromSeconds(Math.Ceiling(e.TimerLeft)):h\\:mm\\:ss}", x, 452, 26, Draw.Accent, true); return; }
+        c.Label(now.ToString("dddd, MMMM d"), x, 424, 20, Draw.Text, max: 600 - x); if (e.Data.Sky is { } s) c.Label($"{Local.Degrees(s.Now)}  {WeatherArt.Name(s.Code, s.Day)}", x, 452, 20, Draw.Text, max: 600 - x);
+        if (e.Offer is not null) TakeOver(c, Offered);
+    }
     void Markets(SKCanvas c)
     {
         var w = e.Data.Watch; int n = Math.Min(4, w.Count); if (n == 0) return; float wide = (776 - 12 * (n - 1)) / (float)n; var now = DateTimeOffset.Now;
@@ -40,10 +50,10 @@ sealed class Saver(Engine e)
     public bool Takes(int x, int y) => e.Offer is not null && e.TimerEnds <= 0 && Offered.Contains(x, y);
     public static void TakeOver(SKCanvas c, SKRect r) { c.Box(r, Ui.Draw.Accent, r.Height / 2); c.Glyph(Icons.Play, r.Left + 28, r.MidY, 20, Ui.Draw.OnAccent); c.Label("Watch here", r.Left + 46, r.MidY + 6, 18, Ui.Draw.OnAccent, true); }
     /// For someone who tapped the clock, instead of the bottom line.
-    public static readonly SKRect Timers = new(24, 408, 204, 464), Lights = new(216, 408, 396, 464), Display = new(408, 408, 604, 464);
+    public static readonly SKRect Timers = new(24, 408, 164, 464), Lights = new(174, 408, 314, 464), Display = new(324, 408, 464, 464), Pictures = new(474, 408, 614, 464);
     void Buttons(SKCanvas c)
     {
-        foreach (var (r, text) in new[] { (Timers, "Timers"), (Lights, "Lights"), (Display, "Display") }) { c.Box(r, Ui.Draw.Raised, r.Height / 2); c.Label(text, r.MidX, r.MidY + 7, 19, Ui.Draw.Text, true, SKTextAlign.Center); } if (e.Offer is not null) TakeOver(c, Offered);
+        foreach (var (r, text) in new[] { (Timers, "Timers"), (Lights, "Lights"), (Display, "Display"), (Pictures, Config.Current.SaverPhotos ? "Clock" : "Photos") }) { c.Box(r, Ui.Draw.Raised, r.Height / 2); c.Label(text, r.MidX, r.MidY + 7, 19, Ui.Draw.Text, true, SKTextAlign.Center); } if (e.Offer is not null) TakeOver(c, Offered);
     }
     void Line(SKCanvas c, Track? track)
     {

@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 namespace Knobwave.Data;
 
 /// One thing in the home, from Google Home (its id has a slash) or Home Assistant.
@@ -7,7 +7,11 @@ public sealed record Entity(string Id, string Name, string State, string? Area, 
     public bool NeedsPin { get; init; }
     /// What its options page can offer.
     public bool Colour { get; init; } public bool White { get; init; } public IReadOnlyList<string> Modes { get; init; } = [];
-    public bool HasOptions => !Sensitive && (Colour || White || Modes.Count > 1 || Level is not null && Domain is "light" or "fan" or "cover" or "media_player");
+    /// Its fan can run for a while by itself.
+    public bool FanTimer { get; init; } public bool FanOn { get; init; }
+    /// A Nest camera: Google Home can talk through it, Home Assistant cannot.
+    public bool Nest { get; init; }
+    public bool HasOptions => !Sensitive && (FanTimer || Colour || White || Modes.Count > 1 || Level is not null && Domain is "light" or "fan" or "cover" or "media_player");
     public string Domain => Id[..Id.IndexOf('.')];
     public bool FromGoogle => Id.Contains('/');
     public bool Available => State is not ("unavailable" or "unknown" or "");
@@ -18,6 +22,8 @@ public sealed record Entity(string Id, string Name, string State, string? Area, 
     public bool Is(bool want) => Domain switch { "lock" => State == (want ? "unlocked" : "locked"), "cover" or "valve" => State == (want ? "open" : "closed"), "alarm_control_panel" => want ? State.StartsWith("armed") : State == "disarmed", _ => On == want };
     /// Things that open the house, or make noise in it, need a second tap.
     public bool Sensitive => Domain is "lock" or "alarm_control_panel" or "siren" or "valve" || Domain == "cover" && DeviceClass is "garage" or "gate" or "door";
+    /// A cover that does not say what it is may be a bed or a garage door: a single tap or a swipe must not move it.
+    public bool Careful => Sensitive || Domain == "cover" && !FromGoogle && DeviceClass is not ("blind" or "curtain" or "shade" or "shutter" or "awning" or "window" or "damper");
     public bool Readable => Domain is "sensor" or "binary_sensor";
     public bool Alert => Domain == "sensor" ? DeviceClass == "alert" : Domain == "binary_sensor" && State == "on" && DeviceClass is "smoke" or "gas" or "carbon_monoxide" or "moisture" or "safety" or "tamper" or "problem" || State is "jammed" or "triggered";
     /// Belongs on the Security page.
@@ -44,6 +50,6 @@ public interface ISmartHome
     IReadOnlyList<Entity> Entities { get; } string Status { get; } bool Connected { get; } Command? Last { get; }
     /// pin: for things that ask for one. yes: the owner has confirmed it.
     void Send(Entity e, bool want, string pin = "", bool yes = false); void SetLevel(Entity e, double v); void SetTarget(Entity e, double t);
-    /// mode (text), white (kelvin) or colour (0xRRGGBB)
+    /// fan (minutes, 0 for off), mode (text), white (kelvin) or colour (0xRRGGBB)
     void Choose(Entity e, string what, object value);
 }

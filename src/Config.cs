@@ -12,6 +12,9 @@ public sealed class Config
     /// How loud videos on the deck are, 0 to 1: learned from the browser on the PC.
     public double? VideoVolume { get; set; }
     public int JpegQuality { get; set; } = 90;
+    /// Colours as sharp as the brightness (4:4:4 instead of 4:2:0), and a fine grain in shades, which the deck shows in 65,000 colours. Both are compared under Picture timing; together they looked best on the deck. Videos and animations go without the first: their files would take too long to send.
+    public bool SharpColours { get; set; } = true;
+    public bool SmoothShades { get; set; } = true;
     /// Compress only what changed on the screen, with Knobwave's own JPEG writer. Off: SkiaSharp's, for all of it, every time.
     public bool FastPictures { get; set; } = true;
     /// 25..100
@@ -22,6 +25,10 @@ public sealed class Config
     public List<string> HiddenTabs { get; set; } = [];
     /// auto, google, homeassistant or both.
     public string SmartHome { get; set; } = "auto";
+    /// Google Home has shown devices before, so it stays when Home Assistant joins.
+    public bool GoogleSeen { get; set; }
+    /// Things of the home the deck leaves out, by id; * stands for anything: "button.bed_program_*".
+    public List<string> HomeHidden { get; set; } = [];
     /// auto (from Windows' region), metric or imperial.
     public string Units { get; set; } = "auto";
     /// What knobs 3 to 6 are for: a program's name without .exe ("chrome"), "game" for the game that runs, or "" for any app.
@@ -46,6 +53,9 @@ public sealed class Config
     /// RSS or Atom addresses. google:top and google:business are Google News for this PC's region.
     public List<string> NewsFeeds { get; set; } = ["google:top"];
     public List<string> MarketFeeds { get; set; } = ["google:business", "https://www.cnbc.com/id/100003114/device/rss/rss.html", "https://feeds.content.dowjones.io/public/rss/mw_bulletins"];
+    /// The Deals list, next to the headlines: RSS or Atom addresses, and websites that open on the deck itself.
+    public List<string> DealFeeds { get; set; } = [];
+    public List<Ui.Site> DealSites { get; set; } = [];
     /// Also headlines about the watchlist.
     public bool StockNews { get; set; } = true;
     /// Amber, Coral, Mint, Ice, Violet or Paper. Also colours the buttons, knob rings and light strip.
@@ -65,11 +75,19 @@ public sealed class Config
     /// 10..100
     public int LightBrightness { get; set; } = 100;
     public bool RedWhenMuted { get; set; } = true;
-    /// The Apps tab: [{ "name": "...", "do": "..." }]. See Buttons and apps on the tray menu.
+    /// The deck lights its rings in the ring colour by itself when it powers on, before Knobwave runs. This is stored on the deck.
+    public bool StartLights { get; set; }
+    /// The Apps tab: [{ "name": "...", "do": "..." }]. See Settings on the tray menu.
     public List<Ui.Tile>? Tiles { get; set; }
+    /// Several actions in a row, for a button or a tile as "macro:Name". Made under Settings > Macros.
+    public List<Ui.Macro> Macros { get; set; } = [];
     /// Minutes without a touch on the deck until the screen saver (time, weather, markets, headlines), whatever the PC does. It also comes with the
     /// dimming below, and never over a video on the deck. 0 = no screen saver.
     public int IdleClockMinutes { get; set; } = 1;
+    /// Asks GitHub once a day whether there is a newer version. Nothing is downloaded.
+    public bool LookForUpdates { get; set; } = true;
+    /// The version the deck has told about. Each one is told once, ever.
+    public string UpdateTold { get; set; } = "";
     /// Switches the deck off with the PC's screens or on LumaGuard's Good night.
     public bool RestWhenAway { get; set; } = true;
     /// Dims after this many minutes without use, 0 = never. A video on the PC or the deck counts as use. And how far.
@@ -77,6 +95,10 @@ public sealed class Config
     public int DimToPercent { get; set; } = 30;
     /// Dim the screen even while the PC is in use: only touching the deck counts. The lights stay as they are until nobody is there.
     public bool DimWhileInUse { get; set; }
+    /// The screen saver shows your photos and animations instead, each for this long. Empty folder name = Pictures\Knobwave.
+    public bool SaverPhotos { get; set; }
+    public int PhotoSeconds { get; set; } = 30;
+    public string PhotoFolder { get; set; } = "";
     public string WhenOff { get; set; } = "picture"; // or "dark"
     /// What the four buttons do. Empty press = the usual page (or play / pause). Any action of a tile works here.
     public string PressMixerButton { get; set; } = "";
@@ -93,6 +115,10 @@ public sealed class Config
     public List<string> PinDevices { get; set; } = [];
     /// For the weather, e.g. "London". Empty = where Windows says this PC is, to about 10 km, if you allow it. "off" = no weather.
     public string City { get; set; } = "";
+    /// A line on the deck when something on the watchlist has moved this many percent in a day, and again at each multiple. 0 = never.
+    public double PriceAlertPercent { get; set; } = 3;
+    /// Shows the camera when a doorbell in Home Assistant rings.
+    public bool DoorbellPopup { get; set; } = true;
     public int QuoteRefreshSeconds { get; set; } = 60;
     public int NewsRefreshMinutes { get; set; } = 5;
 

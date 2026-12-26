@@ -67,19 +67,25 @@ sealed class StockView(Engine e)
 /// All headlines, newest first.
 sealed class NewsView(Engine e)
 {
-    static readonly (string Name, Topic? Only)[] tabs = [("Latest", null), ("Markets", Topic.Markets), ("My stocks", Topic.Stocks), ("Top stories", Topic.Top)];
-    const int Top = 116, RowH = 72; readonly Glide glide = new(); int tab, downX, downY, version = -1; bool fresh; IReadOnlyList<Headline> list = [];
-    public bool Open { get; private set; } public void Close() => Open = false; public bool Moving => glide.Moving;
+    static readonly (string Name, Topic? Only)[] all = [("Latest", null), ("Markets", Topic.Markets), ("My stocks", Topic.Stocks), ("Top stories", Topic.Top), ("Deals", Topic.Deals)];
+    static bool HasDeals => Config.Current.DealFeeds.Count + Config.Current.DealSites.Count > 0; (string Name, Topic? Only)[] tabs = all; int TabW => 712 / tabs.Length;
+    readonly SiteView site = new(e, e.Sites); public bool Browsing => site.Open; public int WaitMs => site.Open ? site.WaitMs : Moving ? 12 : 60000; public void Enter() => site.Enter(); public void Leave() => site.Leave();
+    bool Deals => tabs[tab].Only == Topic.Deals; static List<Site> Sites => [.. Config.Current.DealSites.Take(4)]; static SKRect SiteBox(int i, int n) { float w = (776 - 8 * (n - 1)) / (float)n; return SKRect.Create(12 + i * (w + 8), 116, w, 48); }
+    int Top => Deals && Sites.Count > 0 ? 174 : 116; const int RowH = 72; readonly Glide glide = new(); int tab, downX, downY, version = -1; bool fresh; IReadOnlyList<Headline> list = [];
+    public bool Open { get; private set; } public void Close() { if (site.Open) site.Close(); Open = false; } public bool Moving => glide.Moving;
     int Max => Math.Max(0, list.Count * RowH - (480 - Top));
-    void Pick(int i) { tab = i; list = tabs[i].Only is { } t ? [.. e.Data.News.Where(h => h.Topic == t)] : e.Data.News; }
-    public void Show() { Open = fresh = true; Pick(0); glide.Reset(); }
-    public bool Tick() { bool c = version != e.Data.Version; if (c) { version = e.Data.Version; Pick(tab); } return glide.Tick(Max) || c; }
+    void Pick(int i) { tabs = HasDeals ? all : all[..4]; tab = Math.Min(i, tabs.Length - 1); list = Deals ? e.Data.Deals : tabs[tab].Only is { } t ? [.. e.Data.News.Where(h => h.Topic == t)] : e.Data.News; }
+    public void Show(bool deals = false) { Open = true; fresh = !deals; Pick(deals ? 4 : 0); glide.Reset(); }
+    public bool Tick() { if (site.Open) return site.Tick(); bool c = version != e.Data.Version; if (c) { version = e.Data.Version; Pick(tab); } return glide.Tick(Max) || c; }
 
+    /// From a website back to the list.
+    public void Back() { site.Close(); e.Redraw(); }
     public static string Ago(DateTimeOffset t) { var d = DateTimeOffset.Now - t; return d.TotalMinutes < 2 ? "Just now" : d.TotalMinutes < 60 ? $"{(int)d.TotalMinutes} min ago" : d.TotalHours < 24 ? $"{(int)d.TotalHours} h ago" : $"{(int)d.TotalDays} d ago"; }
     public void Paint(SKCanvas c)
     {
-        for (int i = 0; i < tabs.Length; i++) { var r = SKRect.Create(12 + i * 176, 62, 168, 44); c.Box(r, i == tab ? Draw.Accent : Draw.Raised, 22); c.Label(tabs[i].Name, r.MidX, r.MidY + 6, 17, i == tab ? Draw.OnAccent : Draw.Text, true, SKTextAlign.Center); }
-        c.Glyph(Icons.Close, 756, 84, 22, Draw.Dim); if (list.Count == 0) { c.Label(e.Data.News.Count == 0 ? "Loading headlines…" : "Nothing new here", 400, 280, 19, Draw.Dim, false, SKTextAlign.Center); return; }
+        if (site.Open) { site.Paint(c); return; } for (int i = 0; i < tabs.Length; i++) { var r = SKRect.Create(12 + i * TabW, 62, TabW - 8, 44); c.Box(r, i == tab ? Draw.Accent : Draw.Raised, 22); c.Label(tabs[i].Name, r.MidX, r.MidY + 6, 17, i == tab ? Draw.OnAccent : Draw.Text, true, SKTextAlign.Center); }
+        var sites = Sites; if (Deals) for (int i = 0; i < sites.Count; i++) { var r = SiteBox(i, sites.Count); c.Box(r, Draw.Raised); c.Label(sites[i].Name, r.MidX, r.MidY + 6, 17, Draw.Text, true, SKTextAlign.Center, r.Width - 16); }
+        c.Glyph(Icons.Close, 756, 84, 22, Draw.Dim); if (list.Count == 0) { c.Label(e.Data.News.Count == 0 ? "Loading…" : "Nothing new here", 400, 300, 19, Draw.Dim, false, SKTextAlign.Center); return; }
         c.Save(); c.ClipRect(new SKRect(0, Top, 800, 480));
         for (int i = Math.Max(0, glide.Pos / RowH); i < list.Count; i++)
         {
@@ -90,8 +96,8 @@ sealed class NewsView(Engine e)
     }
     public void Touch(TouchEvent t)
     {
-        if (fresh) { if (t.Phase == TouchPhase.Up) fresh = false; return; } // the touch that opened the list
-        if (t.Phase == TouchPhase.Down) { downX = t.X; downY = t.Y; if (t.Y >= Top) glide.Down(); else if (t.X > 716) { Close(); e.Redraw(); } else { Pick(Math.Clamp((t.X - 8) / 176, 0, 3)); glide.Reset(); e.Redraw(); } return; }
+        if (site.Open) { site.Touch(t); return; } if (fresh) { if (t.Phase == TouchPhase.Up) fresh = false; return; } // the touch that opened the list
+        if (t.Phase == TouchPhase.Down) { downX = t.X; downY = t.Y; if (t.Y >= Top) glide.Down(); else if (t.X > 724 && t.Y < 112) { Close(); e.Redraw(); } else { if (t.Y < 112) { Pick(Math.Clamp((t.X - 8) / TabW, 0, tabs.Length - 1)); glide.Reset(); } else for (int n = 0; n < Sites.Count; n++) if (SiteBox(n, Sites.Count).Contains(t.X, t.Y)) { site.Show(Sites[n]); downY = 0; break; } e.Redraw(); } return; }
         if (downY < Top) return; if (t.Phase == TouchPhase.Move) { glide.Move(downY - t.Y, Max); e.Redraw(); return; }
         glide.Up(); int i = (downY - Top + glide.Pos) / RowH; if (Math.Abs(t.X - downX) < 20 && Math.Abs(t.Y - downY) < 20 && i >= 0 && i < list.Count) OpenOnPc(e, list[i].Link);
     }

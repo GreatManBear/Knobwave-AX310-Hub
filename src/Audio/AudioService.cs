@@ -41,7 +41,7 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
     }
 
     readonly ConcurrentQueue<Action> work = new(); readonly AutoResetEvent wake = new(false);
-    readonly Dictionary<string, App> apps = [], away = []; List<App> order = []; string playing = ""; int held;
+    readonly Dictionary<string, App> apps = [], away = []; List<App> order = []; string playing = ""; int held; readonly string[] seats = ["", "", "", ""];
     readonly Dictionary<string, MMDevice> devices = []; IReadOnlyList<Endpoint> outputs = [], inputs = [];
     MMDevice? output, input; volatile bool stop; readonly Thread thread;
 
@@ -194,7 +194,7 @@ public sealed class AudioService : IDisposable, IMMNotificationClient
             if (a.Sessions.Any(s => { try { return s.State == AudioSessionState.AudioSessionStateActive; } catch { return false; } })) { a.Active = true; a.LastActive = now; } else a.Active = false;
         order.RemoveAll(a => a == nothing || !apps.ContainsValue(a)); order.AddRange(apps.Values.Where(a => !order.Contains(a)).OrderByDescending(a => a.Active).ThenBy(a => a.Name).ToList());
 
-        var slots = Config.Current.KnobApps; var line = KnobPlan.Line(order.Select(a => new KnobPlan.Heard(a.Key, a.Active, now - a.LastActive, a.IsGame)), slots, playing);
+        var slots = Config.Current.KnobApps; var line = KnobPlan.Line(order.Select(a => new KnobPlan.Heard(a.Key, a.Active, now - a.LastActive, a.IsGame)), slots, playing, seats); KnobPlan.Seat(seats, line, k => apps.TryGetValue(k, out var a) && a.IsGame);
         held = KnobPlan.Fixed(slots); order = line.Select(k => k == "" ? nothing : apps.TryGetValue(k, out var a) ? a : Away(k)).ToList(); playing = order.FirstOrDefault(a => a.IsGame && a.Active)?.Key ?? playing;
         foreach (var a in order) if (!a.Kept && a.Icon is not null && Pinned(a.Key)) { a.Kept = true; Keep(a); }
     }

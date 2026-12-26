@@ -3,3 +3,5 @@ obj/
 /app/
 *.user
 .vs/
+/tests/out/
+__pycache__/

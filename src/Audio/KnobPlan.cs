@@ -11,7 +11,8 @@ public static class KnobPlan
     public static bool Pin(string s) => s is not ("" or Game);
 
     /// The apps from knob 3 on. "" is a knob with nothing on it; pinned apps are listed whether they run or not.
-    public static List<string> Line(IEnumerable<Heard> apps, IReadOnlyList<string> slots, string playing = "")
+    /// seats: who sat on each knob last (Seat). A program that closes its sound and comes back gets its own knob again, and the others stay put.
+    public static List<string> Line(IEnumerable<Heard> apps, IReadOnlyList<string> slots, string playing = "", IReadOnlyList<string>? seats = null)
     {
         var all = apps.ToList(); var at = new string?[Count];
         for (int i = 0; i < Count; i++) if (Pin(slots[i])) at[i] = slots[i];
@@ -19,18 +20,26 @@ public static class KnobPlan
         int g = slots.ToList().IndexOf(Game);
         if (g >= 0 && all.Where(a => a.IsGame).OrderByDescending(a => a.Active).ThenByDescending(a => a.Key == playing).ThenBy(a => a.Idle).Select(a => a.Key).FirstOrDefault() is { } game) { at[g] = game; all.RemoveAll(a => a.Key == game); }
 
-        var rest = all.OrderBy(a => a.Key == System).ToList(); int free = at.Count(x => x is null);
-        for (int j = free; j < rest.Count; j++)
-        {   // The order stays put, so a knob never changes meaning under your hand. Only a sound replaces an app that has been silent for a while.
+        // The knobs that are left: first everyone back to their own, then the others where nobody sat, or where whoever sat there is gone.
+        string Sat(int i) => seats is null ? "" : seats[i];
+        var rest = all.OrderBy(a => a.Key == System).ToList(); var on = new Heard?[Count]; var free = Enumerable.Range(0, Count).Where(i => at[i] is null).ToList();
+        foreach (int i in free) { int own = rest.FindIndex(a => a.Key == Sat(i) && a.Key != System); if (own >= 0) { on[i] = rest[own]; rest.RemoveAt(own); } }
+        while (rest.Count > 0 && free.Where(i => on[i] is null).OrderBy(i => Sat(i) == rest[0].Key ? 0 : Sat(i) == "" ? 1 : 2).Cast<int?>().FirstOrDefault() is { } empty) { on[empty] = rest[0]; rest.RemoveAt(0); }
+        for (int j = 0; j < rest.Count; j++)
+        {   // A knob never changes meaning under your hand. Only a sound replaces an app that has been silent for a while.
             if (!rest[j].Active || rest[j].Key == System) continue;
-            int quiet = -1; for (int i = 0; i < free; i++) if (!rest[i].Active && (rest[i].Idle > 30000 || rest[i].Key == System) && (quiet < 0 || rest[i].Key == System || rest[quiet].Key != System && rest[i].Idle > rest[quiet].Idle)) quiet = i;
-            if (quiet >= 0) (rest[quiet], rest[j]) = (rest[j], rest[quiet]);
+            var quiet = free.Where(i => on[i] is { Active: false } a && (a.Idle > 30000 || a.Key == System)).OrderByDescending(i => on[i]!.Value.Key == System).ThenByDescending(i => on[i]!.Value.Idle).ToList();
+            if (quiet.Count > 0) { var gone = on[quiet[0]]!.Value; on[quiet[0]] = rest[j]; rest[j] = gone; }
         }
-        var line = new List<string>(); int next = 0;
-        for (int i = 0; i < Count; i++) line.Add(at[i] ?? (next < rest.Count ? rest[next++].Key : ""));
-        while (next < rest.Count) line.Add(rest[next++].Key);
+        var line = Enumerable.Range(0, Count).Select(i => at[i] ?? on[i]?.Key ?? "").Concat(rest.Select(a => a.Key)).ToList();
         while (line.Count > 0 && line[^1] == "") line.RemoveAt(line.Count - 1);
         return line;
+    }
+
+    /// Remembers who sits where. A game only borrows its knob, and an empty knob still belongs to whoever sat there last.
+    public static void Seat(string[] seats, List<string> line, Func<string, bool> isGame)
+    {
+        for (int i = 0; i < Count && i < line.Count; i++) if (line[i] is not "" and var k && !isGame(k)) { for (int j = 0; j < Count; j++) if (seats[j] == k) seats[j] = ""; seats[i] = k; }
     }
 
     /// Pinned knobs next to Master stay where they are while the other apps slide.

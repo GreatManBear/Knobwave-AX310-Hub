@@ -13,7 +13,7 @@ static class Standby
     static void Scene(SKCanvas c)
     {
         var night = new SKColor(0x0A, 0x0C, 0x12); var glow = Mix(night, Draw.Accent, .55f);
-        using var p = new SKPaint { IsAntialias = true }; using (var sky = SKShader.CreateLinearGradient(new(0, 0), new(0, 390), [night, Mix(night, Draw.Accent, .12f), glow], [0, .55f, 1], SKShaderTileMode.Clamp)) { p.Shader = sky; c.DrawRect(0, 0, 800, 480, p); p.Shader = null; }
+        using var p = new SKPaint { IsAntialias = true }; using (var sky = SKShader.CreateLinearGradient(new(0, 0), new(0, 390), [night, Mix(night, Draw.Accent, .12f), glow], [0, .55f, 1], SKShaderTileMode.Clamp)) { p.Shader = sky; c.DrawRect(0, 0, 800, 480, p); p.Shader = null; } if (Draw.Grainy) c.DrawRect(0, 0, 800, 480, Draw.Grain);
         var r = new Random(11); for (int i = 0; i < 80; i++) { float y = r.Next(300); p.Color = SKColors.White.WithAlpha((byte)(r.Next(50, 190) * (1 - y / 330))); c.DrawCircle(r.Next(800), y, r.Next(6, 15) / 10f, p); }
         using (var moon = new SKPath()) using (var bite = new SKPath()) { moon.AddCircle(704, 84, 30); bite.AddCircle(690, 76, 27); using var crescent = moon.Op(bite, SKPathOp.Difference); p.Color = Draw.Text; c.DrawPath(crescent, p); }
         for (int k = 0; k < 3; k++)
@@ -28,7 +28,7 @@ static class Standby
         using var pix = s.PeekPixels(); using var j = pix.Encode(new SKJpegEncoderOptions(90, SKJpegEncoderDownsample.Downsample420, SKJpegEncoderAlphaOption.Ignore)); return j.ToArray();
     }
 
-    /// The picture left on the deck. standby.jpg or standby.png in the settings folder replaces the built-in one.
+    /// The picture left on the deck. standby.jpg or standby.png in the settings folder replaces the built-in one; with photos as the screen saver it is one of those.
     public static byte[] Picture(string caption) => Render(c =>
     {
         foreach (var n in new[] { "standby.jpg", "standby.png" })
@@ -38,6 +38,7 @@ static class Standby
                 using (img) { float k = Math.Max(800f / img.Width, 480f / img.Height), w = img.Width * k, h = img.Height * k; c.Clear(SKColors.Black); c.DrawImage(img, SKRect.Create((800 - w) / 2, (480 - h) / 2, w, h), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear)); return; }
             }
             catch (Exception e) { Log.Write($"{n}: {e.Message}"); }
+        if (Config.Current.SaverPhotos && Photos.Leave() is { } left && SKImage.FromEncodedData(left) is { } photo) using (photo) { c.DrawImage(photo, 0, 0); return; }
         Scene(c); c.Label(caption, 400, 236, 34, Draw.Text, true, SKTextAlign.Center);
     });
 
@@ -75,7 +76,7 @@ static class Standby
             if (!deck.Connected) { lit = false; minute = -1; }
             else
             {
-                if (!lit) { lit = true; deck.Send(Protocol.Display((byte)Math.Max(25, Config.Current.ScreenBrightness * 6 / 10))); foreach (var f in Protocol.LightsOff()) deck.Send(f); }
+                if (!lit) { lit = true; deck.Send(Protocol.Display((byte)Math.Max(25, Config.Current.ScreenBrightness * 6 / 10))); foreach (var f in Protocol.LightsOff()) deck.Send(f); if (Themes.Start is { } s && s != SKColors.Black) { deck.Send(Protocol.AllRings(s.Red, s.Green, s.Blue)); deck.Send(Protocol.StartColour(0, 0, 0)); } }
                 if (DateTime.Now.Minute != minute || version != data.Version) { minute = DateTime.Now.Minute; version = data.Version; deck.SendFrame(SignIn(data)); frames++; }
             }
             Thread.Sleep(1000);

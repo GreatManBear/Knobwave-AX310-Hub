@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Nodes;
 using Knobwave.Video;
 namespace Knobwave.Data;
@@ -38,6 +38,7 @@ public sealed class GoogleHome : ISmartHome
         }
         else if (!on && users == 0) { ShowCamera(null); sleptAt = Ui.Engine.Now; Rest(); }
     }
+    public bool Awake => awake;
     volatile bool awake; int naps; /// Tests shorten it.
     public static TimeSpan Nap = TimeSpan.FromMinutes(10);
     /// The page sleeps while nobody looks, but not before a lock or door that was just pressed has reported back.
@@ -45,7 +46,7 @@ public sealed class GoogleHome : ISmartHome
     {
         if (users > 0 || !awake || Last is { Item.Sensitive: true, Reply: Reply.Sending or Reply.Sent } && Ui.Engine.Now - sentAt < 120 || Entities.Any(e => e.Sensitive && e.State is "unlocking" or "locking" or "opening" or "closing") && Ui.Engine.Now - sentAt < 120) return;
         awake = false; Web.Sleep(); int mine = ++naps; // after ten minutes the page would be loaded anew anyway, so its browser can go
-        _ = Task.Delay(Nap).ContinueWith(_ => { if (!awake && mine == naps) { opened = false; Web.Shut(); } });
+        _ = Task.Delay(Config.Current.SmartHome.Equals("homeassistant", StringComparison.OrdinalIgnoreCase) ? Nap / 5 : Nap).ContinueWith(_ => { if (!awake && mine == naps) { opened = false; Web.Shut(); } });
     }
     /// Fills the hidden page with this camera's live picture; null puts the page back.
     public void ShowCamera(string? id) { if (id == camera) return; camera = id; Js($"camera({JsonSerializer.Serialize(id)})"); }
@@ -64,7 +65,7 @@ public sealed class GoogleHome : ISmartHome
         double? N(JsonNode? v) => v is null ? null : (double)v;
         var was = Entities; Entities = list.OfType<JsonObject>().Select(d => new Entity((string)d["id"]!, (string)d["name"]!, (string)d["state"]!, (string?)d["room"] is { Length: > 0 } room ? room : null, N(d["level"]), N(d["target"]), N(d["current"]), (string?)d["unit"] ?? "", (bool?)d["stream"] == true ? "stream" : (string?)d["cls"] ?? "") { Colour = (bool?)d["colour"] == true, White = (bool?)d["white"] == true, Modes = [.. (d["modes"] as JsonArray ?? []).Select(m => (string)m!)] })
             .Where(e => e.Available).OrderBy(e => Rank(e.Id)).ThenBy(e => Array.IndexOf(order, e.Domain) is >= 0 and var i ? i : 99).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
-        if (was.Count == 0 && Entities.Count > 0) Log.Write($"google home: {Entities.Count} devices");
+        if (was.Count == 0 && Entities.Count > 0) { Log.Write($"google home: {Entities.Count} devices"); if (!Config.Current.GoogleSeen) { Config.Current.GoogleSeen = true; Config.Save(); } }
         bool live = (bool?)n["camera"] ?? false; bool C(string k) => (bool?)n["call"]?[k] == true; Call = (C("sound"), C("talk"), C("hearing"), C("talking")); Connected = Entities.Count > 0;
         // The page was rebuilt (reload, sign-in): put the camera back.
         if (camera is not null && !live && Entities.Any(e => e.Id == camera && (e.Domain == "live" && e.State == "live" || e is { Domain: "camera", On: true, DeviceClass: "stream" }))) Js($"camera({JsonSerializer.Serialize(camera)})");

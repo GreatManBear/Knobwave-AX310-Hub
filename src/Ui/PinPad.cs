@@ -1,4 +1,4 @@
-using Knobwave.Data; using Knobwave.Deck;
+﻿using Knobwave.Data; using Knobwave.Deck;
 using SkiaSharp;
 namespace Knobwave.Ui;
 
@@ -21,7 +21,7 @@ sealed class PinPad(Engine e)
     {
         if (x.Readable || x.Domain == "climate") return; if (x.Moving) { e.Toast(x.Words); return; }
         bool on = !x.On; if (on && x.Domain is not "alarm_control_panel" && Known(x) || !on && x.Domain == "alarm_control_panel" && Known(x)) { Confirm = ""; Show(x, on); return; }
-        if (x.Sensitive && Confirm != x.Id) { Confirm = x.Id; confirmAt = Engine.Now; e.Redraw(); return; }
+        if (x.Careful && Confirm != x.Id) { Confirm = x.Id; confirmAt = Engine.Now; e.Redraw(); return; }
         Confirm = ""; pressed = x; want = on; follow = true; H.Send(x, on, "", x.Sensitive); no = H.Last!.No; e.Redraw();
     }
     void Show(Entity x, bool on) { item = x; want = on; follow = false; To(Step.Typing); down = null; }

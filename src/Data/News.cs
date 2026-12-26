@@ -3,7 +3,7 @@ using System.Net;
 using System.Xml.Linq;
 namespace Knobwave.Data;
 
-public enum Topic { Top, Markets, Stocks }
+public enum Topic { Top, Markets, Stocks, Deals }
 public sealed record Headline(string Title, string Link, DateTimeOffset Published, string Source, Topic Topic);
 
 /// Headlines from RSS and Atom feeds, newest first. Feeds keep odd things pinned for years, so age decides, not order.
@@ -31,8 +31,21 @@ public static class News
         if (read == 0 && feeds.Count > 0) throw new Exception("no feed could be read"); return Fresh(all.SelectMany(x => x), DateTimeOffset.Now);
     }
 
+    /// Deals have a list of their own: there are so many that no headline would be left between them.
+    public static async Task<IReadOnlyList<Headline>> Deals(HttpClient http, Config g)
+    {
+        var all = await Task.WhenAll(g.DealFeeds.Select(async f => { try { return await Load(http, f, Topic.Deals); } catch (Exception e) { Log.Write($"deals {(Uri.TryCreate(f, UriKind.Absolute, out var u) ? u.Host : f)}: {e.Message}"); return []; } })); return Fresh(all.SelectMany(x => x), DateTimeOffset.Now);
+    }
+
     static string Yahoo(IEnumerable<string> symbols) => "https://feeds.finance.yahoo.com/rss/2.0/headline?region=US&lang=en-US&s=" + string.Join(',', symbols.Select(Uri.EscapeDataString));
-    static async Task<List<Headline>> Load(HttpClient http, string address, Topic topic) { using var s = await http.GetStreamAsync(address); return Parse(await XDocument.LoadAsync(s, LoadOptions.None, default), topic); }
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (System.Net.Http.Headers.EntityTagHeaderValue? Tag, DateTimeOffset? At, List<Headline> Had)> last = new();
+    /// Where a site can say "nothing new", the feed is not downloaded again.
+    static async Task<List<Headline>> Load(HttpClient http, string address, Topic topic)
+    {
+        using var q = new HttpRequestMessage(HttpMethod.Get, address); if (last.TryGetValue(address, out var was)) { if (was.Tag is { } t) q.Headers.IfNoneMatch.Add(t); q.Headers.IfModifiedSince = was.At; }
+        using var r = await http.SendAsync(q, HttpCompletionOption.ResponseHeadersRead); if (r.StatusCode == HttpStatusCode.NotModified && was.Had is { } had) return [.. had.Select(h => h with { Topic = topic })]; r.EnsureSuccessStatusCode();
+        using var s = await r.Content.ReadAsStreamAsync(); var got = Parse(await XDocument.LoadAsync(s, LoadOptions.None, default), topic); if (r.Headers.ETag is not null || r.Content.Headers.LastModified is not null) last[address] = (r.Headers.ETag, r.Content.Headers.LastModified, got); return got;
+    }
     public static Task<List<Headline>> About(HttpClient http, string symbol) => Load(http, Yahoo([symbol]), Topic.Stocks);
 
     public static List<Headline> Parse(XDocument doc, Topic topic)
