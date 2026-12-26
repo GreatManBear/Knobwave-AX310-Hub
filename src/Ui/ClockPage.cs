@@ -7,7 +7,7 @@ namespace Knobwave.Ui;
 sealed class ClockPage(Engine e) : Page(e)
 {
     public override string Name => "Clock"; public override bool FullScreen => true;
-    public bool Idle, Locked, Asked; double mediaAt; Track? track; int lastSecond = -1; readonly Saver saver = new(e); readonly Photos photos = new(e); public Photos Photos => photos; bool feeding;
+    public bool Idle, Locked, Asked; double mediaAt; Track? track; int lastSecond = -1; readonly Saver saver = new(e.Data, e); readonly Photos photos = new(e); public Photos Photos => photos; bool feeding;
     static readonly int[] minutes = [5, 15, 25, 60];
     public override void Enter() { mediaAt = 0; }
     public override void Leave() { photos.Run(false); if (feeding) E.Data.Wanted = E.Data.Passing = feeding = false; }
@@ -18,9 +18,9 @@ sealed class ClockPage(Engine e) : Page(e)
     public override bool Tick()
     {
         if (!Locked && Engine.Now - mediaAt > 2.9) { mediaAt = Engine.Now; _ = Media.Current().ContinueWith(t => { if (t.Status == TaskStatus.RanToCompletion && t.Result?.Title != track?.Title | t.Result?.Playing != track?.Playing) E.Post(() => { track = t.Result; E.Redraw(); }); }); }
-        bool feed = Saving && E.Shade != Shade.Dark; if (feed != feeding) { E.Data.Passing = feed; E.Data.Wanted = feeding = feed; } // prices and headlines, but not for a dark screen
-        photos.Run(feed && Config.Current.SaverPhotos); if (photos.Tick()) return true;
-        if (Saving && saver.Tick()) return true;
+        bool feed = (Saving || Locked) && E.Shade != Shade.Dark; if (feed != feeding) { E.Data.Passing = feed; E.Data.Wanted = feeding = feed; } // prices and headlines, but not for a dark screen
+        photos.Run(feed && !Locked && Config.Current.SaverPhotos); if (photos.Tick()) return true;
+        if ((Saving || Locked) && saver.Tick()) return true;
         int left = (int)E.TimerLeft; if (E.TimerEnds > 0 && left != lastSecond) { lastSecond = left; return true; }
         return false;
     }
@@ -30,10 +30,10 @@ sealed class ClockPage(Engine e) : Page(e)
     public override void Paint(SKCanvas c)
     {
         c.Clear(Draw.Bg); if (Saving) { if (photos.Any) { photos.Paint(c); saver.Over(c, Asked); } else saver.Paint(c, track, Asked); return; }
-        var now = DateTime.Now; bool media = !Locked && track is not null; float y = Locked ? 270 : 180;
+        if (Locked) { saver.Paint(c, null, false, true); return; }
+        var now = DateTime.Now; bool media = track is not null; const float y = 180;
         c.Label(Local.BigClock(now), 400, y, 150, Draw.Text, true, SKTextAlign.Center);
         c.Label(now.ToString("dddd, MMMM d") + (E.Data.Temperature is { } t ? "   " + Local.Degrees(t) : ""), 400, y + 48, 26, Draw.Dim, false, SKTextAlign.Center);
-        if (Locked) return;
         if (media)
         {
             var k = track!; c.Box(new SKRect(24, 260, 776, 372), Draw.Panel, 16); if (k.Art is not null) { c.Save(); using var rr = new SKRoundRect(new SKRect(36, 272, 124, 360), 8); c.ClipRoundRect(rr, antialias: true); c.AppIcon(k.Art, k.Title, new SKRect(36, 272, 124, 360), Draw.Accent); c.Restore(); }
@@ -64,5 +64,5 @@ static class Themes
         ("Ice", new(0x7C, 0xC8, 0xFF), new(0x00, 0x80, 0xFF)), ("Violet", new(0xB9, 0xA2, 0xFF), new(0x70, 0x20, 0xFF)), ("Paper", new(0xEE, 0xE8, 0xDC), new(0xFF, 0xC8, 0x90))];
     public static (string Name, SKColor Colour, SKColor Led) Current => All.FirstOrDefault(t => t.Name.Equals(Config.Current.Theme, StringComparison.OrdinalIgnoreCase), All[0]);
     /// The colour the rings start in. Black for none.
-    public static SKColor Start => !Config.Current.StartLights ? SKColors.Black : SKColor.TryParse(Config.Current.RingColour, out var c) ? c : Current.Led;
+    public static SKColor Start => Config.Current.StartLights ? Ring : SKColors.Black; public static SKColor Ring => SKColor.TryParse(Config.Current.RingColour, out var c) ? c : Current.Led;
 }

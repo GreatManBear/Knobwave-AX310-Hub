@@ -14,7 +14,7 @@ static class Actions
     public sealed record Item(string Do, string Name, string Glyph);
     public static readonly Item[] All =
     [
-        new("playpause", "Play / pause", Icons.Play), new("next", "Next track", Icons.Skip), new("previous", "Previous track", Icons.Previous), new("mutemic", "Microphone", Icons.Mic), new("mutepc", "Mute the PC", Icons.Mute), new("output", "Switch sound output", Icons.Volume),
+        new("playpause", "Play / pause", Icons.Play), new("next", "Next track", Icons.Skip), new("previous", "Previous track", Icons.Previous), new("mutemic", "Microphone", Icons.Mic), new("mutepc", "Mute the PC", Icons.Mute), new("output", "Switch sound output", Icons.Volume), new("presets", "Sound presets", "\uE9E9"), new("nextpreset", "Next sound preset", "\uE9E9"),
         new("timer:5", "5 minute timer", "\uE916"), new("timer:25", "25 minute focus", "\uE916"), new("stopwatch", "Stopwatch", "\uE916"), new("clock", "Clock", "\uE823"), new("lights", "Lights", Icons.Bulb), new("display", "Display", Icons.Tv), new("clean", "Clean screen", Icons.Clean), new("coin", "Flip a coin", "\uE8EF"), new("dice", "Roll a die", "\uF158"),
         new("screenshot", "Screenshot", Icons.Snip), new("keys:Win+V", "Clipboard history", "\uE77F"), new("keys:Win+D", "Show the desktop", "\uE7F4"), new("keys:Win+.", "Emoji", "\uE76E"), new("keys:Win+Alt+R", "Record the game", "\uE7C8"), new("taskmgr.exe", "Task Manager", Icons.Gauge), new("ms-settings:", "Settings", "\uE713"),
         new("lock", "Lock the PC", Icons.Lock), new("screensoff", "Screens off", Icons.Moon), new("chrome", "Watch the PC's video here", Icons.Tv),
@@ -25,10 +25,10 @@ static class Actions
     /// "timer:5" is a timer first, although it is also on the list above.
     public static string Kind(string what)
     {
-        int i = what.IndexOf(':'); if (i > 1 && what[..i].ToLowerInvariant() is "timer" or "keys" or "text" or "sound" or "tab" or "time" or "discord" or "macro") return what[..i].ToLowerInvariant();
+        int i = what.IndexOf(':'); if (i > 1 && what[..i].ToLowerInvariant() is "timer" or "keys" or "text" or "sound" or "tab" or "time" or "discord" or "macro" or "preset") return what[..i].ToLowerInvariant();
         if (All.Any(a => a.Do.Equals(what, StringComparison.OrdinalIgnoreCase) && !a.Do.EndsWith(".exe") && a.Do != "ms-settings:")) return "own"; return what.Contains("://") ? "web" : "";
     }
-    public static string Glyph(string what) => All.FirstOrDefault(a => a.Do.Equals(what, StringComparison.OrdinalIgnoreCase))?.Glyph ?? Kind(what) switch { "timer" => "\uE916", "keys" => Icons.Keyboard, "text" => "\uE8D2", "sound" => Icons.Volume, "tab" => Icons.Apps, "time" => "\uE823", "macro" => "\uE945", "web" => Icons.Globe, _ => "" };
+    public static string Glyph(string what) => All.FirstOrDefault(a => a.Do.Equals(what, StringComparison.OrdinalIgnoreCase))?.Glyph ?? Kind(what) switch { "timer" => "\uE916", "keys" => Icons.Keyboard, "text" => "\uE8D2", "sound" => Icons.Volume, "tab" => Icons.Apps, "time" => "\uE823", "preset" => "\uE9E9", "macro" => "\uE945", "web" => Icons.Globe, _ => "" };
 
     static Stopwatch watch = new(); static string last = ""; static double lastAt = -10; static int lastFor; static Windows.Media.Playback.MediaPlayer? player;
     public static bool Ticking => watch.IsRunning;
@@ -43,6 +43,7 @@ static class Actions
         if (what == "mutemic") return (null, e.Audio.State.Mic is { Muted: true } ? "Mic is muted" : "Mic is on", e.Audio.State.Mic is { Muted: true });
         if (what == "mutepc" && e.Audio.State.Master is { Muted: true }) return (null, "PC is muted", true);
         if (what == "output") return (null, e.Audio.State.Outputs.FirstOrDefault(o => o.IsDefault)?.Name, false);
+        if (what.StartsWith("preset:") && e.Audio.Chosen.Equals(what[7..], StringComparison.OrdinalIgnoreCase)) return (null, null, true); if (what is "presets" or "nextpreset" && e.Audio.Chosen != "") return (null, e.Audio.Chosen, false);
         if (what.StartsWith("macro:") && Macros.Running(what[6..])) return (null, "Running, tap to stop", true);
         if (what.StartsWith("discord:") && e.Discord is { Connected: true } dc)
             return what switch { "discord:join" => (null, dc.Now is { } on ? "In " + on.Name : dc.Last is { } c ? "Join " + c.Name : null, dc.Now is not null), "discord:mute" => (null, dc.Muted ? "Muted" : null, dc.Muted), "discord:deafen" => (null, dc.Deaf ? "Deafened" : null, dc.Deaf), _ => (null, null, false) };
@@ -72,7 +73,9 @@ static class Actions
             case "coin": Tell(e, "coin", Random.Shared.Next(2) == 0 ? "Heads" : "Tails"); return; case "dice": Tell(e, "dice", (Random.Shared.Next(6) + 1).ToString()); return;
             case "tab": e.Go(arg.Trim()); return; case "time": return;
             case "keys": if (!Keys.Press(arg)) e.Toast("Unknown key in " + arg); return; case "text": Keys.Type(arg); return;
-            case "macro": Macros.Toggle(e, arg); return;
+            case "macro": Macros.Toggle(e, arg); return; case "presets": e.OpenPresets(); return;
+            case "preset": if (Audio.Presets.Find(arg) is { } p) { e.Audio.Use(p); e.Toast(p.Name); } else e.Toast("That preset is gone"); return;
+            case "nextpreset": var l = Config.Current.Presets; if (l.Count == 0) { e.Toast("No presets yet"); return; } var n = l[(l.FindIndex(x => x.Name == e.Audio.Chosen) + 1) % l.Count]; e.Audio.Use(n); e.Toast(n.Name); return;
             case "sound": try { player ??= new(); player.Source = Windows.Media.Core.MediaSource.CreateFromUri(new Uri(Path.GetFullPath(arg.Trim()))); player.Play(); } catch (Exception x) { e.Toast("Could not play that"); Log.Write("sound: " + x.Message); } return;
             default: Open(e, what); return;
         }

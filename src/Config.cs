@@ -37,6 +37,10 @@ public sealed class Config
     /// Before 1.2: moved to KnobApps.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] public List<string>? PinnedApps { get; set; }
     public List<string> HiddenApps { get; set; } = [];
+    /// Sets of volumes, made under Settings > Audio. "game", "voice" and "*" stand for the game that runs, calls and everything else; -1 is muted.
+    public List<Audio.Preset> Presets { get; set; } = Audio.Presets.Starters;
+    /// The preset that counts while a game runs, or empty.
+    public string GamePreset { get; set; } = "";
     /// Process name -> label
     public Dictionary<string, string> AppNames { get; set; } = new() { ["msedgewebview2"] = "Web player" };
     public string VideoHomePage { get; set; } = "https://www.youtube.com/";
@@ -99,7 +103,9 @@ public sealed class Config
     public bool SaverPhotos { get; set; }
     public int PhotoSeconds { get; set; } = 30;
     public string PhotoFolder { get; set; } = "";
-    public string WhenOff { get; set; } = "picture"; // or "dark"
+    /// What stays on the deck while the PC is off or asleep, or Knobwave is closed. Screen: dark, picture, photo or own. Lights: off, colour (the rings) or keep.
+    public string WhenOff { get; set; } = "picture";
+    public string LightsWhenOff { get; set; } = "off";
     /// What the four buttons do. Empty press = the usual page (or play / pause). Any action of a tile works here.
     public string PressMixerButton { get; set; } = "";
     public string PressVideoButton { get; set; } = "";
@@ -178,6 +184,9 @@ public sealed class Config
             c.JpegQuality = Math.Clamp(c.JpegQuality, 40, 95);
             c.VolumeStepPercent = Math.Clamp(c.VolumeStepPercent, 1, 20);
             c.ScreenBrightness = Math.Clamp(c.ScreenBrightness, 25, 100); if (!c.RestWhenAway && !text.Contains("dimWhileInUse", StringComparison.OrdinalIgnoreCase)) c.DimAfterMinutes = 0; /* it used to switch off both */ c.DimAfterMinutes = Math.Clamp(c.DimAfterMinutes, 0, 600); c.DimToPercent = Math.Clamp(c.DimToPercent, 5, 100);
+            c.WhenOff = c.WhenOff?.ToLowerInvariant() is ("dark" or "photo" or "own") and var off ? off : "picture"; c.LightsWhenOff = c.LightsWhenOff?.ToLowerInvariant() is ("colour" or "keep") and var lit ? lit : "off";
+            if (c.WhenOff == "picture" && !text.Contains("lightsWhenOff", StringComparison.OrdinalIgnoreCase)) c.WhenOff = Ui.Standby.HasOwn ? "own" : c.SaverPhotos ? "photo" : "picture"; // it used to choose by itself
+            c.Presets = [.. (c.Presets ?? []).Where(p => !string.IsNullOrWhiteSpace(p?.Name))]; c.GamePreset ??= "";
             c.QuoteRefreshSeconds = Math.Max(20, c.QuoteRefreshSeconds);
             c.NewsRefreshMinutes = Math.Max(2, c.NewsRefreshMinutes);
             // Settings added by an update get written out so they are there to edit.

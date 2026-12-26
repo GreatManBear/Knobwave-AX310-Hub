@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using HidSharp;
 namespace Knobwave.Deck;
 
@@ -20,20 +20,21 @@ public interface IDeck : IDisposable
     bool Align { get => false; set { } }
     /// Has the deck light its rings in this colour by itself when it powers on. Black for none.
     void StartLights(byte r, byte g, byte b) { }
-    /// Leaves this picture up, dimmed and with the lights off, and ignores everything else until Unrest.
-    void Rest(byte[] jpeg) { }
+    /// Leaves this picture up, dimmed, or none and a dark screen; the lights "off", "keep" as they are, or "colour" for the rings. Everything else is ignored until Unrest.
+    void Rest(byte[]? jpeg, string lights, byte r, byte g, byte b) { }
     void Unrest() { }
     /// The deck's own sockets. Null until ReadSound has been answered; a DeckSoundRead event follows.
     DeckSound? Sound => null; void ReadSound() { }
     void SetSound(DeckLevel level, int value) { }
 }
-public enum DeckLevel { Headphones, LineOut, MicGain }
-/// 0-20, 0-20 and 0-56.
-public sealed record DeckSound(int Headphones, int LineOut, int MicGain)
+/// The last three: how loud what is plugged into the deck is in the headphones, mixed by the deck itself.
+public enum DeckLevel { Headphones, LineOut, MicGain, HearMic, HearLine, HearConsole }
+/// 0-20, the microphone's gain 0-56.
+public sealed record DeckSound(int Headphones, int LineOut, int MicGain, int HearMic = 0, int HearLine = 0, int HearConsole = 0)
 {
     public static int Max(DeckLevel l) => l == DeckLevel.MicGain ? 0x38 : 0x14;
-    public int this[DeckLevel l] => l switch { DeckLevel.Headphones => Headphones, DeckLevel.LineOut => LineOut, _ => MicGain };
-    public DeckSound With(DeckLevel l, int v) { v = Math.Clamp(v, 0, Max(l)); return l switch { DeckLevel.Headphones => this with { Headphones = v }, DeckLevel.LineOut => this with { LineOut = v }, _ => this with { MicGain = v } }; }
+    public int this[DeckLevel l] => l switch { DeckLevel.Headphones => Headphones, DeckLevel.LineOut => LineOut, DeckLevel.HearMic => HearMic, DeckLevel.HearLine => HearLine, DeckLevel.HearConsole => HearConsole, _ => MicGain };
+    public DeckSound With(DeckLevel l, int v) { v = Math.Clamp(v, 0, Max(l)); return l switch { DeckLevel.Headphones => this with { Headphones = v }, DeckLevel.LineOut => this with { LineOut = v }, DeckLevel.HearMic => this with { HearMic = v }, DeckLevel.HearLine => this with { HearLine = v }, DeckLevel.HearConsole => this with { HearConsole = v }, _ => this with { MicGain = v } }; }
 }
 
 /// The physical deck. Reconnects by itself and stays off the bus while Creator Central runs.
@@ -169,14 +170,14 @@ public sealed class UsbDeck : IDeck
         catch (Exception e) { Log.Write("frame dropped: " + e.Message); Thread.Sleep(100); }
     }
 
-    public void Rest(byte[] jpeg)
+    public void Rest(byte[]? jpeg, string lights, byte r, byte g, byte b)
     {
         lock (frame)
         {
-            if (!Connected) return; resting = KeepPicture = true; features.Clear(); Put(jpeg);
-            try { using var timer = new Ui.PreciseTimer(); foreach (var f in Protocol.LightsOff().Append(Protocol.Display(35))) Give(f, timer); } catch (Exception e) { Log.Write("standby: " + e.Message); }
+            if (!Connected) return; resting = KeepPicture = true; features.Clear(); if (jpeg is not null) Put(jpeg);
+            try { using var timer = new Ui.PreciseTimer(); foreach (var f in Protocol.Leaving(jpeg is not null, lights, r, g, b)) Give(f, timer); } catch (Exception e) { Log.Write("standby: " + e.Message); }
         }
-        Log.Write("standby picture sent");
+        Log.Write($"left on the deck: {(jpeg is null ? "dark" : "a picture")}, lights {lights}");
     }
     public void Unrest()
     {
@@ -225,7 +226,7 @@ public sealed class UsbDeck : IDeck
     /// Light orders taken, and times one had to be sent again.
     public int Orders, Late;
     public DeckSound? Sound { get; private set; } volatile bool wantSound; public void ReadSound() => wantSound = true;
-    public void SetSound(DeckLevel level, int value) { if (Sound is not { } s) return; Sound = s.With(level, value); Send(Protocol.Set(Protocol.LevelAddress(level), (byte)Sound[level])); }
+    public void SetSound(DeckLevel level, int value) { if (Sound is not { } s) return; Sound = s.With(level, value); Send(Protocol.Set(Protocol.LevelAddress(level), (byte)Sound[level])); if (level >= DeckLevel.HearMic) Event?.Invoke(new RingsPainted()); }
     /// What a register holds right now, or null.
     public byte[]? Read(byte address, byte length)
     {
@@ -233,13 +234,13 @@ public sealed class UsbDeck : IDeck
     }
     void AskSound(HidStream s)
     {
-        wantSound = false; var v = new int[3];
-        for (int i = 0; i < 3; i++)
+        wantSound = false; var v = new int[6];
+        for (int i = 0; i < 6; i++)
         {
             byte a = Protocol.LevelAddress((DeckLevel)i); var r = new byte[65]; lock (ask) lock (write) { s.SetFeature(Protocol.Get(a, 1)); Thread.Sleep(12); s.GetFeature(r); }
-            if (r[1] != 0x81 || r[3] != a) { Log.Write($"deck did not answer for {(DeckLevel)i}"); return; } v[i] = r[5];
+            if (r[1] != 0x81 || r[3] != a) { Log.Write($"deck did not answer for {(DeckLevel)i}"); return; } v[i] = i < 3 ? r[5] : Math.Min(r[5] & 31, 20);
         }
-        Sound = new DeckSound(v[0], v[1], v[2]); Event?.Invoke(new DeckSoundRead());
+        Sound = new DeckSound(v[0], v[1], v[2], v[3], v[4], v[5]); Event?.Invoke(new DeckSoundRead());
     }
 
     public void Dispose()
@@ -288,6 +289,7 @@ public sealed class ShotDeck : IDeck
     public volatile byte[]? Last; public int Frames; public int[] Knobs { get; set; } = []; public string Start = ""; public void StartLights(byte r, byte g, byte b) => Start += $"{r:X2}{g:X2}{b:X2} "; public DeckSound? Sound { get; private set; } = new(17, 17, 30); public void SetSound(DeckLevel l, int v) => Sound = Sound!.With(l, v);
     public void Raise(DeckEvent e) => Event?.Invoke(e);
     public void SendFrame(byte[] jpeg) { Last = jpeg; Interlocked.Increment(ref Frames); }
+    public byte[]? Rested; public string RestLights = ""; public void Rest(byte[]? jpeg, string lights, byte r, byte g, byte b) => (Rested, RestLights) = (jpeg, lights); public void Unrest() => RestLights = "";
     public volatile int Level; public void Send(byte[] feature) { if (feature[1] == 1 && feature[2] == 0x0A) Level = feature[3]; }
     public void Dispose() { }
 }

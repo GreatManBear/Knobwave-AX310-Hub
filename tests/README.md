@@ -7,7 +7,7 @@ tests/run.sh                # everything, 2 to 3 minutes
 tests/run.sh lights knobs   # only some
 ```
 
-Logs and a picture of every page end up in `tests/out`. The names are listed at the top of `run.sh`.
+The audio test needs a sound output; it plays silence and changes only its own volume. Logs and a picture of every page end up in `tests/out`. The names are listed at the top of `run.sh`.
 
 | File | |
 | --- | --- |
