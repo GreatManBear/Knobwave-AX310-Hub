@@ -48,6 +48,14 @@ public sealed class WebPlayer : Form
         controller = await env.CreateCoreWebView2ControllerAsync(Handle);
         controller.ShouldDetectMonitorScaleChanges = false; controller.RasterizationScale = 1; controller.ZoomFactor = zoom; controller.Bounds = new Rectangle(0, 0, 800, 480);
         var web = controller.CoreWebView2; web.IsMuted = muted;
+        web.ProcessFailed += (_, e) =>
+        {   // Windows or the graphics driver can end the browser behind the page. Without this the page stayed dead until the hub was started again.
+            if (e.ProcessFailedKind is not (CoreWebView2ProcessFailedKind.BrowserProcessExited or CoreWebView2ProcessFailedKind.RenderProcessExited)) return;
+            bool whole = e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited, again = Ui.Engine.Now - crashed > 60; crashed = Ui.Engine.Now; Log.Write($"{Text}: the browser {(whole ? "" : "page ")}ended ({e.ProcessFailedKind}, {e.Reason})"); State = null;
+            if (whole) { Ready = false; init = null; try { controller?.Close(); } catch (Exception x) when (x is InvalidOperationException or System.Runtime.InteropServices.COMException) { } controller = null; }
+            if (again) ui.Post(_ => { if (whole) { if (at.StartsWith("http")) { string to = at; Post(w => { w.IsMuted = muted; w.Navigate(to); if (asleep) _ = Task.Delay(5000).ContinueWith(_ => { if (asleep) Sleep(); }); return Task.CompletedTask; }); } } else Post(w => { w.Reload(); return Task.CompletedTask; }, false); }, null); else Error = "The browser keeps ending"; Changed?.Invoke();
+        };
+        web.SourceChanged += (_, _) => at = web.Source; uint browser = web.BrowserProcessId; BrowserId = browser;
         web.NewWindowRequested += (_, e) => { e.Handled = true; web.Navigate(e.Uri); };
         // The microphone, for talking through a camera: only for Google Home and only just after "Hold to talk" was pressed.
         web.PermissionRequested += (_, e) => { if (e.PermissionKind != CoreWebView2PermissionKind.Microphone) return; e.SavesInProfile = false; e.Handled = true; e.State = e.Uri.StartsWith("https://home.google.com/") && Ui.Engine.Now < AllowMicUntil ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny; };
@@ -89,7 +97,7 @@ public sealed class WebPlayer : Form
     /// Stops the page while nobody looks at it, so a camera does not keep streaming.
     public void Sleep(bool unlessHeard = false) { asleep = true; Post(async w => { if (!asleep || Location != Parked || unlessHeard && w.IsDocumentPlayingAudio) return; controller!.IsVisible = false; w.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low; try { await w.TrySuspendAsync(); } catch (InvalidOperationException) { } }, false); }
     public void Wake() { asleep = false; Post(w => { if (w.IsSuspended) w.Resume(); w.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; controller!.IsVisible = true; return Task.CompletedTask; }, false); }
-    volatile bool asleep;
+    volatile bool asleep; double crashed = -99; string at = ""; public uint BrowserId { get; private set; }
     /// Ends the browser behind a page that is asleep; the next Open starts it again. A browser takes hundreds of megabytes.
     public void Shut() => ui.Post(_ =>
     {

@@ -55,7 +55,7 @@ sealed class Engine : IDisposable
         Arrange();
         google.Said += s => Toast(s, 3); _ = Task.Run(WindowCapture.Warm);
         page = all.FirstOrDefault(p => p.Name.Equals(Config.Current.StartPage, StringComparison.OrdinalIgnoreCase)) ?? pages[0]; Notices.Changed += Redraw; Notices.Came += (n, count) => Post(() => Tell(n, count));
-        deck.NextLight = held => show.Next(Now, held); deck.Event += e => Post(() => Handle(e));
+        deck.NextLight = held => show.Next(Now, held); deck.Event += e => { if (e is DeckConnected) show.Reset(); Post(() => Handle(e)); };
         audio.Changed += Wake; data.Changed += Wake; web.Changed += Wake; sites.Changed += Wake; google.Changed += Wake; chrome.Changed += Wake; Pc.Changed += Wake; home.Changed += Wake; Config.Changed += Redraw; Config.Changed += () => Post(() => { Arrange(); Lights(); }); windows.Changed += () => Post(Lights);
         Microsoft.Win32.SystemEvents.SessionSwitch += OnSession;
         web.Level = Config.Current.VideoVolume; chrome.Changed += () => { if (chrome.Now?.Volume is { } v && v != heard) { heard = v; Post(() => Loudness(v, "chrome", true)); } };
@@ -204,7 +204,7 @@ sealed class Engine : IDisposable
         if (e is KnobTurned or KnobPushed) show.Turned(e is KnobTurned a ? a.Knob : ((KnobPushed)e).Knob, Now, e is KnobTurned { Step: >= 0 });
         switch (e)
         {
-            case DeckConnected: show.Reset(); rest.Forget(); shown = null; Lights(); dirty = true; break;
+            case DeckConnected: rest.Forget(); shown = null; Lights(); dirty = true; break;
             case ButtonReleased r when Pressed(r.Button) is { Length: > 0 } own: if (r.Button == heldButton) { heldSince = -1; heldButton = -1; Actions.Run(this, own); dirty = true; } break;
             case ButtonPressed b when Pressed(b.Button) != "": heldButton = b.Button; heldSince = Now; break; // your own action, on release, so holding stays possible
             case ButtonReleased r: if (r.Button == heldButton) { heldSince = -1; heldButton = -1; if (r.Button == 3) PlayPause(); } break;

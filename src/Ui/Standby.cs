@@ -44,6 +44,9 @@ static class Standby
     {
         Interlocked.Increment(ref turn); var g = Config.Current; var c = Themes.Ring; deck.Rest(g.WhenOff == "dark" ? null : Picture(why), g.LightsWhenOff, c.Red, c.Green, c.Blue);
     }
+    /// For good: the PC is going off, or the hub is closing. What the deck shows at its next power-on is stored now, as it also stores whatever
+    /// colour a ring had when a knob was used, by itself.
+    public static void End(IDeck deck, string why) { if (deck.Ended) return; deck.Ended = true; var s = Themes.Start; deck.StartLights(s.Red, s.Green, s.Blue); Leave(deck, why); }
     /// The same for a few seconds, unless the PC really goes off meanwhile.
     public static async Task Try(IDeck deck, double seconds = 8) { await Task.Run(() => Leave(deck, "PC is off")); int mine = turn; await Task.Delay(TimeSpan.FromSeconds(seconds)); if (mine == turn) deck.Unrest(); }
 
@@ -65,6 +68,13 @@ static class Standby
     /// Before anyone has signed in: the usual screen saver, so there is only one.
     public static byte[] SignIn(HubData d) => Render(c => { c.Clear(Draw.Bg); new Saver(d).Paint(c, null, true); });
 
+    /// The lights the hub will show, already before it runs: the same pattern, so nothing changes when it takes over.
+    public static LightShow Lights(IDeck deck)
+    {
+        var show = new LightShow(); deck.NextLight = held => show.Next(Engine.Now, held); deck.Event += e => { if (e is DeckConnected) show.Reset(); else if (e is KnobTurned t) show.Turned(t.Knob, Engine.Now); }; Shine(show, deck); return show;
+    }
+    static void Shine(LightShow show, IDeck deck) { show.Update(new(-1, false, false, Engine.Now, 0, (false, null, 0, 0)), Config.Current, Themes.Current.Led); deck.Relight(); }
+
     static bool Running(string name, Func<int, bool> session) { bool any = false; foreach (var p in Process.GetProcessesByName(name)) using (p) try { any |= session(p.SessionId); } catch (InvalidOperationException) { } return any; }
     /// The sign-in clock below, which must let go of the deck before the hub takes it.
     public static bool SignInClockRunning => Process.GetCurrentProcess().SessionId != 0 && Running("Knobwave", s => s == 0);
@@ -77,18 +87,18 @@ static class Standby
         for (int i = 0; i < 30 && Hub(); i++) Thread.Sleep(1000); // signing out: the old hub is still closing
         if (Hub()) return;
         Log.Write("sign-in clock started");
-        using var data = new HubData(signedIn: false) { Wanted = true }; using var deck = new UsbDeck(); int minute = -1, version = -1; double desktop = -1; bool lit = false; int frames = 0;
-        while (!Hub())
+        using var data = new HubData(signedIn: false) { Wanted = true }; using var deck = new UsbDeck(); int minute = -1, version = -1; double desktop = -1, looked = -1; bool lit = false; int frames = 0; var show = Lights(deck);
+        while (true)
         {
+            Shine(show, deck); if (Engine.Now - looked < 1) { Thread.Sleep(show.Animated ? (int)Math.Clamp(show.Every * 1000, 20, 250) : 250); continue; } looked = Engine.Now; if (Hub()) break;
             // Signed in, but the hub was not set to start: leave the picture and stop.
             if (Running("explorer", s => s != 0)) { if (desktop < 0) desktop = Engine.Now; else if (Engine.Now - desktop > 60) { Leave(deck, "Knobwave is closed"); break; } } else desktop = -1;
             if (!deck.Connected) { lit = false; minute = -1; }
             else
             {
-                if (!lit) { lit = true; deck.Send(Protocol.Display((byte)Math.Max(25, Config.Current.ScreenBrightness * 6 / 10))); foreach (var f in Protocol.LightsOff()) deck.Send(f); if (Themes.Start is { } s && s != SKColors.Black) { deck.Send(Protocol.AllRings(s.Red, s.Green, s.Blue)); deck.Send(Protocol.StartColour(0, 0, 0)); } }
+                if (!lit) { lit = true; deck.Send(Protocol.Display((byte)Math.Max(25, Config.Current.ScreenBrightness * 6 / 10))); }
                 if (DateTime.Now.Minute != minute || version != data.Version) { minute = DateTime.Now.Minute; version = data.Version; deck.SendFrame(SignIn(data)); frames++; }
             }
-            Thread.Sleep(1000);
         }
         deck.KeepPicture = true; Log.Write($"sign-in clock stopped after {frames} pictures");
     }

@@ -46,14 +46,14 @@ static class Program
         WebPlayer.Silent = shots; if (shots) Launcher.Kept = []; if (shots) HubData.Here = () => Task.FromResult<(double, double)?>(null); if (Environment.GetEnvironmentVariable("AX310_TEST") == "audio") AudioService.IsGame = f => f?.Contains("Knobwave.exe", StringComparison.OrdinalIgnoreCase) == true; using var audio = new AudioService(); using var data = new HubData(); using var web = new WebPlayer(ctx); using var sites = new WebPlayer(ctx, "AX310 websites", .8); using var ghome = new WebPlayer(ctx, "AX310 Google Home"); var google = new GoogleHome(ghome); using var chrome = new ChromeLink(); using var home = new HomeAssistant(); using var cams = new WebPlayer(ctx, "AX310 camera");
         if (shots) { Knobwave.Ui.Rest.PcIdle = () => 0; Knobwave.Ui.Rest.Video = () => false; } // before the engine asks
         var engine = new Engine(deck, audio, data, web, chrome, home, sites, google, new LiveCamera(cams, home)); void Rest(string why) => Standby.Leave(deck, why);
-        if (!shots) _ = engine.Pc.Start(); using var hotkey = new Hotkey(engine.TakeOver, signOut => Rest(signOut ? "Signed out" : "PC is off"), shots ? _ => { } : engine.ScreensOff, shots ? _ => { } : engine.Night);
+        if (!shots) _ = engine.Pc.Start(); using var hotkey = new Hotkey(engine.TakeOver, signOut => Standby.End(deck, signOut ? "Signed out" : "PC is off"), shots ? _ => { } : engine.ScreensOff, shots ? _ => { } : engine.Night);
         SystemEvents.PowerModeChanged += (_, e) => { if (e.Mode == PowerModes.Suspend) Rest("PC is asleep"); else if (e.Mode == PowerModes.Resume) deck.Unrest(); };
         using var tray = new NotifyIcon { Text = "Knobwave - AX310 Hub", Icon = MakeIcon(), Visible = !shots, ContextMenuStrip = Menu(engine, deck, web, sites, ghome, home, engine.Discord) }; tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ((Action)tray.ContextMenuStrip!.Tag!)(); };
         Log.Write("started" + (sim ? " (simulator)" : ""));
         if (Environment.GetEnvironmentVariable("AX310_TEST") == "pace") _ = PaceTest(engine, web, args[^1]);
         else if (shots) _ = Shots((ShotDeck)deck, web, sites, google, home, data, engine, args[^1]);
         Application.Run();
-        tray.Visible = false; engine.Dispose(); if (Config.Current.StartLights) deck.StartLights(Themes.Start.Red, Themes.Start.Green, Themes.Start.Blue); Rest("Knobwave is closed"); deck.Dispose();
+        tray.Visible = false; engine.Dispose(); Standby.End(deck, "Knobwave is closed"); deck.Dispose();
         Log.Write("stopped");
     }
 
@@ -739,6 +739,44 @@ static class Program
                 await Tap(734, 90); await Task.Delay(300); Save("4-pin"); await Tap(720, 240); await Task.Delay(300); Check("pinned from the deck", string.Join(",", Config.Current.KnobApps) == "chrome,discord,game,spotify"); Save("5-pinned");
                 await Tap(467, 90); await Task.Delay(300); Save("6-away"); await Tap(500, 366); await Task.Delay(300); Check("an app that is closed can be unpinned", string.Join(",", Config.Current.KnobApps) == "chrome,,game,spotify");
                 await Tap(200, 90); await Task.Delay(300); Save("7-master"); await Tap(544, 80); await Task.Delay(300); await Tap(500, 200); await Task.Delay(300); Save("8-presets"); Check("a preset from the mixer: " + engine.Audio.Chosen, engine.Audio.Chosen == "Call first"); engine.Post(() => Knobwave.Ui.Actions.Run(engine, "nextpreset")); await Task.Delay(200); bool next = engine.Audio.Chosen == "Quiet"; engine.Post(() => Knobwave.Ui.Actions.Run(engine, "preset:game first")); await Task.Delay(200); Check("and from a button", next && engine.Audio.Chosen == "Game first"); return;
+            }
+            if (Environment.GetEnvironmentVariable("AX310_TEST") == "mend")
+            {   // What happens when something breaks: a settings file cut off, a port in use, a connection gone dead, a browser ended
+                void Check(string what, bool ok) => Log.Write($"MENDTEST {(ok ? "PASS" : "FAIL")} {what}"); async Task<bool> Till(Func<bool> f, int ms) { for (int i = 0; i < ms / 50 && !f(); i++) await Task.Delay(50); return f(); }
+                string file = Path.Combine(Config.Dir, "config.json"), full = File.ReadAllText(file);
+                Config.Current.VolumeStepPercent = 7; Config.Save(); await Task.Delay(500); Check("settings: saved whole, nothing left over", File.ReadAllText(file).Contains("\"volumeStepPercent\": 7") && !File.Exists(file + ".new")); Config.Init();
+                File.WriteAllText(file, full[..(full.Length / 2)]); await Task.Delay(600); bool kept = Config.Current.VolumeStepPercent == 7; Config.Init(); Check("settings: a file cut off in the middle, and the last good ones are back", kept && Config.Current.VolumeStepPercent == 7 && File.ReadAllText(file).Contains("\"volumeStepPercent\": 7") && File.Exists(Path.Combine(Config.Dir, "config.damaged.json")));
+                bool torn = false; using (var stop = new CancellationTokenSource()) { var reader = Task.Run(() => { while (!stop.IsCancellationRequested) try { using var s = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); using var r = new StreamReader(s); if (!r.ReadToEnd().TrimEnd().EndsWith('}')) torn = true; } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }); for (int i = 0; i < 60; i++) Config.Save(); stop.Cancel(); await reader; } Check("settings: saved 60 times while being read, never half a file", !torn);
+
+                // the lights before signing in are the hub's own pattern
+                var early = new ShotDeck(); Config.Current.RingLights = "Snake"; Config.Current.LightStrip = "Wave"; Config.Current.ButtonLights = "Harmony"; Config.Current.StartLights = true; Standby.Lights(early); var orders = new List<byte[]>(); byte[]? held = null;
+                for (int i = 0; i < 400 && early.NextLight!(held) is { } o; i++) { orders.Add([.. o]); held = o[5..15]; if (o[3] == 0xE0) held = [(byte)(o[5] & 0x7F), .. o[6..11], o[11], o[12], o[13], o[14]]; }
+                Check($"before signing in: the usual pattern in {orders.Count} orders, the dials never in one colour", orders.Count is > 90 and < 400 && orders.Any(o => o[3] == 0xE0) && orders.Where(o => o[3] == 0xC0 && o[5] == 1).All(o => o[8] == 0 && o[9] == 0 && o[10] == 0)); Check("no light orders before it is known what they should show", new LightShow().Next(0, null) is null);
+                early.Start = ""; Standby.End(early, "PC is off"); bool stored = early.Start.Trim() != "" && early.Start.Trim() != "000000" && early.Rested is not null; Config.Current.StartLights = false; early.Ended = false; early.Start = ""; Standby.End(early, "PC is off"); Standby.End(early, "Knobwave is closed"); Check("PC off: the colour for the next power-on is stored, black when none is wanted, and once", stored && early.Start == "000000 ");
+
+                // Chrome's port is taken when the hub starts
+                using (var link = new ChromeLink())
+                {
+                    await Task.Delay(500); engine.Chrome.Dispose(); using var http = new HttpClient(); async Task<bool> Answers() { try { return (int)(await http.PostAsync($"http://localhost:{ChromeLink.Port}/now", new StringContent("{}"))).StatusCode == 403; } catch (HttpRequestException) { return false; } }
+                    bool on = false; for (int i = 0; i < 40 && !on; i++) { on = await Answers(); if (!on) await Task.Delay(200); } Check("the Chrome link: a busy port is tried again", on);
+                }
+
+                // Home Assistant, there and then silent, without hanging up
+                var (server, url) = Listen(); System.Net.WebSockets.WebSocket? line = null; _ = Task.Run(async () =>
+                {
+                    line = (await (await server.GetContextAsync()).AcceptWebSocketAsync(null)).WebSocket; var buf = new byte[4000]; Task Say(string s) => line.SendAsync(System.Text.Encoding.UTF8.GetBytes(s), System.Net.WebSockets.WebSocketMessageType.Text, true, default);
+                    await Say("{\"type\":\"auth_required\"}"); await line.ReceiveAsync(buf, default); await Say("{\"type\":\"auth_ok\"}");
+                    for (int n = 0; n < 6; n++) { var got = await line.ReceiveAsync(buf, default); var m = System.Text.Json.Nodes.JsonNode.Parse(buf.AsSpan(0, got.Count))!; if ((string?)m["type"] == "get_states") await Say($"{{\"id\":{m["id"]},\"type\":\"result\",\"success\":true,\"result\":[{{\"entity_id\":\"lock.front\",\"state\":\"locked\",\"attributes\":{{}}}}]}}"); }
+                });
+                Environment.SetEnvironmentVariable("AX310_HA", url.TrimEnd('/')); var was = HomeAssistant.Pulse; HomeAssistant.Pulse = (TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+                using (var far = new HomeAssistant()) { bool met = await Till(() => far.Connected, 8000); var gone = Stopwatch.StartNew(); bool noticed = await Till(() => !far.Connected, 8000); Check($"Home Assistant gone silent: noticed after {gone.Elapsed.TotalSeconds:0.0} s", met && noticed); } HomeAssistant.Pulse = was; server.Close();
+
+                bool refused = false; for (int i = 0; i < 3; i++) try { using var none = new WindowCapture(0x7FFFFFF0, () => { }); } catch (Exception) { refused = true; } Check("a window that is gone: refused, nothing kept", refused);
+
+                // the browser behind a page ends: the page has to come back by itself
+                var (site, home1) = Listen(); int asked = 0; _ = Task.Run(async () => { try { while (true) { var c = await site.GetContextAsync(); if (c.Request.Url!.AbsolutePath == "/") asked++; var b = System.Text.Encoding.UTF8.GetBytes("<title>x</title><p>here"); c.Response.ContentType = "text/html"; c.Response.OutputStream.Write(b); c.Response.Close(); } } catch { } });
+                web.Mute(); web.Open(home1); bool first = await Till(() => web.Ready && asked == 1 && web.BrowserId != 0, 15000); await Task.Delay(700); uint old = web.BrowserId; if (first) using (var p = Process.GetProcessById((int)old)) if (p.ProcessName == "msedgewebview2") p.Kill();
+                bool second = await Till(() => asked >= 2 && web.Ready && web.BrowserId != old, 15000); Check("the browser behind a page ended: started again, on the same page", first && second); site.Close(); return;
             }
             if (Environment.GetEnvironmentVariable("AX310_TEST") == "lights")
             {   // The lights without a deck: a stand-in that does with the orders what the deck does, one at a time and 11 ms for each

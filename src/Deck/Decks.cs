@@ -23,6 +23,8 @@ public interface IDeck : IDisposable
     /// Leaves this picture up, dimmed, or none and a dark screen; the lights "off", "keep" as they are, or "colour" for the rings. Everything else is ignored until Unrest.
     void Rest(byte[]? jpeg, string lights, byte r, byte g, byte b) { }
     void Unrest() { }
+    /// The PC is going off: from now on not even a touch takes back what Rest left.
+    bool Ended { get => false; set { } }
     /// The deck's own sockets. Null until ReadSound has been answered; a DeckSoundRead event follows.
     DeckSound? Sound => null; void ReadSound() { }
     void SetSound(DeckLevel level, int value) { }
@@ -43,7 +45,7 @@ public sealed class UsbDeck : IDeck
     public event Action<DeckEvent>? Event;
     public bool Connected { get; private set; }
     public string Status { get; private set; } = "Starting";
-    readonly object write = new(), frame = new(); volatile bool resting; public bool KeepPicture;
+    readonly object write = new(), frame = new(); volatile bool resting, ready; public bool KeepPicture; public bool Ended { get; set; }
     public int Reports;
     HidStream? stream; volatile bool stop; readonly Thread thread; readonly ReportDecoder decoder;
 
@@ -54,7 +56,7 @@ public sealed class UsbDeck : IDeck
 
     public UsbDeck()
     {
-        decoder = new(e => { if (resting) Unrest(); Event?.Invoke(e); });
+        decoder = new(e => { if (resting) { if (Ended) return; Unrest(); } Event?.Invoke(e); });
         DeviceList.Local.Changed += Arrived;
         thread = new Thread(Run) { IsBackground = true, Name = "deck" };
         thread.Start(); new Thread(SendFeatures) { IsBackground = true, Name = "deck lights" }.Start();
@@ -76,7 +78,7 @@ public sealed class UsbDeck : IDeck
                 else using (s) Session(s);
             }
             catch (Exception e) { SetStatus("Disconnected"); Log.Write("deck session ended: " + e.Message); }
-            lock (write) { Connected = false; stream = null; }
+            ready = false; lock (write) { Connected = false; stream = null; }
             arrived.WaitOne(2000); // or at once when something is plugged in
         }
     }
@@ -85,10 +87,10 @@ public sealed class UsbDeck : IDeck
     {
         s.WriteTimeout = 1000; s.ReadTimeout = 250;
         Wake(s);
-        decoder.Reset();
+        decoder.Reset(); features.Clear();
         lock (write) { stream = s; Connected = true; }
-        SetStatus("Connected"); TakeKnobs();
-        Event?.Invoke(new DeckConnected());
+        SetStatus("Connected"); if (!resting) Blank(); TakeKnobs();
+        Event?.Invoke(new DeckConnected()); ready = true; queued.Set(); // lights only now: before, they would follow from what an earlier deck had
         var buf = new byte[65]; var silence = Stopwatch.StartNew(); var vendorCheck = Stopwatch.StartNew(); int rewakes = 0;
         while (!stop)
         {
@@ -106,7 +108,7 @@ public sealed class UsbDeck : IDeck
             {
                 if (++rewakes > 3) throw new IOException("the deck sends no reports");
                 Log.Write("deck silent, waking it");
-                Wake(s); silence.Restart(); Event?.Invoke(new DeckConnected());
+                Wake(s); if (!resting) Blank(); silence.Restart(); Event?.Invoke(new DeckConnected());
             }
         }
     }
@@ -141,6 +143,9 @@ public sealed class UsbDeck : IDeck
         if (raise is not { } v || Environment.TickCount64 - raised < 150) return; raised = Environment.TickCount64; for (int i = 0; i < 3; i++) if (v[i] < 20) v[i]++;
         lock (write) { if (stream is null) return; stream.SetFeature(Protocol.PcLevels(v[0], v[1], v[2])); } if (v.All(x => x >= 20)) raise = null; Event?.Invoke(new RingsPainted());
     }
+    /// The deck paints all rings whenever a knob or a mix is set, and that is what follows on connecting: in the colour it last remembered, each
+    /// as far as its knob stands. So that colour is made black first, or the dials flash up at random.
+    void Blank() { using var timer = new Ui.PreciseTimer(); Give(Protocol.AllRings(0, 0, 0), timer); }
     /// Gives the knobs a mix of their own.
     void TakeKnobs()
     {
@@ -155,6 +160,7 @@ public sealed class UsbDeck : IDeck
     {
         lock (write)
         {
+            if (!resting) { s.SetFeature(Protocol.AllRings(0, 0, 0)); Thread.Sleep(12); }
             foreach (var c in Protocol.Wake()) { s.SetFeature(c); Thread.Sleep(10); }
             s.SetFeature(Protocol.Display((byte)Config.Current.ScreenBrightness)); Thread.Sleep(10);
         }
@@ -196,7 +202,7 @@ public sealed class UsbDeck : IDeck
         {
             try
             {
-                if (Connected && !resting && (features.TryDequeue(out var f) || (f = NextLight?.Invoke(answer)) is not null)) { if (since == 0) (since, from) = (Stopwatch.GetTimestamp(), Orders); var held = Give(f, timer); if (Protocol.Taken(f) >= 0) answer = held; continue; }
+                if (ready && !resting && (features.TryDequeue(out var f) || (f = NextLight?.Invoke(answer)) is not null)) { if (since == 0) (since, from) = (Stopwatch.GetTimestamp(), Orders); var held = Give(f, timer); if (Protocol.Taken(f) >= 0) answer = held; continue; }
                 if (since != 0 && Orders - from > 90) Log.Write($"lights: {Orders - from} orders in {Stopwatch.GetElapsedTime(since).TotalSeconds:0.0} s, {Late} sent again"); since = 0;
             }
             catch (Exception e) { Log.Write("light command dropped: " + e.Message); Thread.Sleep(100); }
@@ -289,7 +295,7 @@ public sealed class ShotDeck : IDeck
     public volatile byte[]? Last; public int Frames; public int[] Knobs { get; set; } = []; public string Start = ""; public void StartLights(byte r, byte g, byte b) => Start += $"{r:X2}{g:X2}{b:X2} "; public DeckSound? Sound { get; private set; } = new(17, 17, 30); public void SetSound(DeckLevel l, int v) => Sound = Sound!.With(l, v);
     public void Raise(DeckEvent e) => Event?.Invoke(e);
     public void SendFrame(byte[] jpeg) { Last = jpeg; Interlocked.Increment(ref Frames); }
-    public byte[]? Rested; public string RestLights = ""; public void Rest(byte[]? jpeg, string lights, byte r, byte g, byte b) => (Rested, RestLights) = (jpeg, lights); public void Unrest() => RestLights = "";
+    public byte[]? Rested; public string RestLights = ""; public void Rest(byte[]? jpeg, string lights, byte r, byte g, byte b) => (Rested, RestLights) = (jpeg, lights); public void Unrest() => RestLights = ""; public bool Ended { get; set; } public Func<byte[]?, byte[]?>? NextLight { get; set; }
     /// What the eye sees: 255 is a panel that is off, and like on the real deck a brightness does not switch it on.
     public volatile int Level; int set; public void Send(byte[] feature) { if (feature[1] != 1 || feature[2] != 0x0A) return; int v = feature[3]; if (v is not 0xFF and not 0xAA) set = v; if (v is 0xFF or 0xAA || Level != 0xFF) Level = v == 0xFF ? v : set; }
     public void Dispose() { }

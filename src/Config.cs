@@ -169,23 +169,38 @@ public sealed class Config
     {
         MoveOld();
         Directory.CreateDirectory(Dir);
-        if (!File.Exists(FilePath)) File.WriteAllText(FilePath, JsonSerializer.Serialize(new Config(), Json));
-        Load();
+        if (!File.Exists(FilePath) && !File.Exists(Good)) Write(FilePath, JsonSerializer.Serialize(new Config(), Json));
+        if (Load()) try { string now = File.ReadAllText(FilePath); if (!File.Exists(Good) || File.ReadAllText(Good) != now) Write(Good, now); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Write("copy of the settings: " + e.Message); }
+        else if (File.Exists(Good))
+        {   // cut off by a crash, or a typing mistake: starting with nothing would lose everything at the next change
+            Log.Write("config.json is damaged: the settings of the last start are back, the damaged file is config.damaged.json"); try { if (File.Exists(FilePath)) File.Copy(FilePath, Path.Combine(Dir, "config.damaged.json"), true); Write(FilePath, File.ReadAllText(Good)); Load(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Write("settings: " + e.Message); }
+        }
         watcher = new FileSystemWatcher(Dir, "config.json") { EnableRaisingEvents = true };
         watcher.Changed += (_, _) => { Thread.Sleep(200); Load(); };
         watcher.Renamed += (_, _) => { Thread.Sleep(200); Load(); };
     }
 
+    static string Good => Path.Combine(Dir, "config.good.json"); static readonly object saving = new();
+    /// All or nothing: a new file takes the place of the old one only once it is on the disk.
+    public static void Write(string path, string text) => Write(path, System.Text.Encoding.UTF8.GetBytes(text));
+    public static void Write(string path, byte[] data)
+    {
+        lock (saving)
+        {
+            string fresh = path + ".new"; using (var f = File.Create(fresh)) { f.Write(data); f.Flush(true); }
+            for (int i = 0; ; i++) try { File.Move(fresh, path, true); return; } catch (Exception e) when (i < 10 && e is IOException or UnauthorizedAccessException) { Thread.Sleep(20); } // somebody is reading it
+        }
+    }
     static volatile string written = "";
-    public static void Save() { try { string s = JsonSerializer.Serialize(Current, Json); written = s; File.WriteAllText(FilePath, s); } catch (Exception e) { Log.Write("config.json not saved: " + e.Message); } }
+    public static void Save() { try { string s = JsonSerializer.Serialize(Current, Json); lock (saving) { written = s; Write(FilePath, s); } } catch (Exception e) { Log.Write("config.json not saved: " + e.Message); } }
 
-    static void Load()
+    static bool Load()
     {
         try
         {
-            string text = File.ReadAllText(FilePath); if (text == written) { Changed?.Invoke(); return; } // our own save: a finger may already be changing the next thing
+            string text; bool ours; lock (saving) { text = File.ReadAllText(FilePath); ours = text == written; } if (ours) { Changed?.Invoke(); return true; } // our own save: a finger may already be changing the next thing
             var c = JsonSerializer.Deserialize<Config>(text, Json);
-            if (c is null) return;
+            if (c is null) return false;
             c.MaxFps = Math.Clamp(c.MaxFps, 5, 60);
             var asked = c.KnobApps ?? []; if (c.PinnedApps is { Count: > 0 } old && !asked.Any(Audio.KnobPlan.Pin)) asked = [.. old, .. asked.Skip(old.Count)];
             c.PinnedApps = null; var knobs = asked.Take(4).Select(k => k.Trim().ToLowerInvariant()).Select(k => k.EndsWith(".exe") ? k[..^4] : k).ToList(); while (knobs.Count < 4) knobs.Add("");
@@ -201,10 +216,10 @@ public sealed class Config
             c.NewsRefreshMinutes = Math.Max(2, c.NewsRefreshMinutes);
             // Settings added by an update get written out so they are there to edit.
             if (!text.Contains("\"marketFeeds\"")) { if (c.NewsFeeds is ["https://www.cbc.ca/webfeed/rss/rss-topstories"] or ["https://feeds.bbci.co.uk/news/world/rss.xml"]) c.NewsFeeds = new Config().NewsFeeds; if (c.NewsRefreshMinutes == 10) c.NewsRefreshMinutes = 5; } // the old single feed
-            if (!text.Contains("\"marketFeeds\"")) File.WriteAllText(FilePath, JsonSerializer.Serialize(c, Json));
-            written = ""; Current = c; Changed?.Invoke();
+            if (!text.Contains("\"marketFeeds\"")) Write(FilePath, JsonSerializer.Serialize(c, Json));
+            written = ""; Current = c; Changed?.Invoke(); return true;
         }
-        catch (Exception e) { Log.Write("config.json not loaded, keeping previous settings: " + e.Message); }
+        catch (Exception e) { Log.Write("config.json not loaded, keeping previous settings: " + e.Message); return false; }
     }
 }
 
@@ -217,7 +232,7 @@ public static class Log
         lock (gate)
             try
             {
-                if (File.Exists(FilePath) && new FileInfo(FilePath).Length > 1_000_000) File.Delete(FilePath);
+                if (File.Exists(FilePath) && new FileInfo(FilePath).Length > 1_000_000) File.Move(FilePath, Path.Combine(Config.Dir, "log.old.txt"), true);
                 File.AppendAllText(FilePath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}  {s}\r\n");
             }
             catch { }
