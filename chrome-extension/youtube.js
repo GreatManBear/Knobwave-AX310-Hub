@@ -15,12 +15,16 @@ function address() {
   return a && /[?&]v=[\w-]/.test(a) ? a : id ? 'https://www.youtube.com/watch?v=' + id : before.url || location.href;
 }
 const title = () => own() ? pageTitle() : navigator.mediaSession?.metadata?.title || titleLink()?.textContent.trim() || before.title || pageTitle();
-const send = (path, body) => chrome.runtime.sendMessage({ path, body }).catch(() => false);
+// After the extension was reloaded or updated, this script goes on in tabs that were open, cut off from it: then it stops for good, until
+// the tab is refreshed. Asking the extension anything would throw.
+const on = new AbortController();
+function cutOff() { if (chrome.runtime?.id) return false; if (!on.signal.aborted) { on.abort(); live = 0; port = null; planned = []; release(); } return true; }
+const send = async (path, body) => { try { return !cutOff() && await chrome.runtime.sendMessage({ path, body }); } catch { return false; } };
 
 async function playOnDeck() {
   const v = video(); if (!watching()) return false;
   const ok = await send('/play', { url: address(), title: title(), time: v ? v.currentTime : 0, volume: volume(), share: true });
-  if (!ok) flash('Knobwave is not running');
+  if (!ok) flash(cutOff() ? 'Refresh this tab first: the Knobwave extension was updated' : 'Knobwave is not running');
   return ok;
 }
 function flash(text) {
@@ -49,7 +53,7 @@ function report(gone) {
 // ---- The line to Knobwave. It is open while a video plays; the picture is only sent while the deck shows it.
 const kept = handoff(), id = kept?.id ?? crypto.randomUUID(); let port = null, live = 0, quality = .85, grabbing = null, told = 0, pictured = 0;
 function link() {
-  if (port || !chrome.runtime?.id) return;
+  if (port || cutOff()) return;
   port = chrome.runtime.connect({ name: 'video' }); port.onMessage.addListener(order); tell();
   port.onDisconnect.addListener(() => { port = null; if (live) setTimeout(link, 500); }); // the extension fell asleep
 }
@@ -150,16 +154,16 @@ function look() { addButton(); report(false); const v = video(); if (watching() 
 for (const e of ['playing', 'pause', 'seeked', 'ended', 'volumechange', 'ratechange']) document.addEventListener(e, () => {
   look(); const v = video(); if (v?.paused && !own()) setTimeout(tell, 700); // was the small player closed?
   if (live) if (!grabbing || grabbing.v !== v) grab(); else if (v?.paused) grabbing.still();
-}, true);
+}, { capture: true, signal: on.signal });
 // The next video comes into the same player. The stream of the old one does not end then, it only falls silent (2026-12-24).
-document.addEventListener('emptied', e => { if (e.target === grabbing?.v) release(); setTimeout(tell, 700); }, true);
-document.addEventListener('loadeddata', () => { if (live && !grabbing) grab(); tell(); }, true);
+document.addEventListener('emptied', e => { if (e.target === grabbing?.v) release(); setTimeout(tell, 700); }, { capture: true, signal: on.signal });
+document.addEventListener('loadeddata', () => { if (live && !grabbing) grab(); tell(); }, { capture: true, signal: on.signal });
 document.addEventListener('timeupdate', e => {
   if (planned.length && e.target === video()) ending(e.target);
   if (performance.now() - told > 12000) { link(); tell(); report(false); }
   if (live && e.target === video() && !e.target.paused && performance.now() - pictured > 1500) grab(); // whatever the reason: it plays and no picture comes
-}, true);
-document.addEventListener('yt-navigate-finish', look);
-window.addEventListener('pagehide', () => { report(true); port?.disconnect(); port = null; live = 0; });
+}, { capture: true, signal: on.signal });
+document.addEventListener('yt-navigate-finish', look, { signal: on.signal });
+window.addEventListener('pagehide', () => { report(true); port?.disconnect(); port = null; live = 0; }, { signal: on.signal });
 chrome.runtime.onMessage.addListener((m, _, reply) => { if (m === 'play-on-deck') { if (!watching()) { reply(null); return; } playOnDeck().then(reply); return true; } });
 addButton();
