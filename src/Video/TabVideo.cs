@@ -3,11 +3,15 @@ using System.Text;
 using System.Text.Json;
 namespace Knobwave.Video;
 
+/// A video that could come next, as the tab's page lists it.
+public sealed record Next(string Id, string Title, string? By, string? Length);
+public sealed record Upcoming(List<Next> Planned, List<Next> Queue, List<Next> More);
+
 /// A video in a browser tab, over a line its page script keeps open while it plays. On request the tab sends its own picture, ready for the
 /// deck, so nothing is played twice. The sound stays in the tab.
 public sealed class TabVideo(string id) : IPcPlayer
 {
-    sealed record Message(string? Id, string? Url, string? Title, double Time, double Duration, bool Playing, double Rate, bool Captions, bool Video, string? Fail);
+    sealed record Message(string? Id, string? Url, string? Title, double Time, double Duration, bool Playing, double Rate, bool Captions, bool Video, string? Fail, Upcoming? List, bool Moving);
     public string Id => id; public volatile PlayerState? State; public volatile byte[]? Frame; public volatile int FrameId;
     /// Why this tab cannot send its picture.
     public volatile string? Failed; public event Action? Changed, Framed, Started;
@@ -15,10 +19,15 @@ public sealed class TabVideo(string id) : IPcPlayer
     public double StartedAt { get; private set; } = -1;
     WebSocket? line; long lostAt = Environment.TickCount64; readonly SemaphoreSlim sending = new(1); volatile bool wanted; long hushed = -9999;
     /// How long a line may be gone: the browser puts the extension to sleep now and then, and the tab then calls again.
-    const int Grace = 4000;
+    const int Grace = 4000, Loading = 15000; int patience = Grace;
+    /// What comes next, once asked for. Listed is set at each answer.
+    public volatile Upcoming? Upcoming; public volatile bool Listed;
+    public void ListNext() => Tell(new { @do = "list" }); public void Open(string video) => Tell(new { @do = "open", id = video });
+    /// Puts it next, or takes it out again.
+    public void Plan(Next v) => Tell(new { @do = "plan", id = v.Id, title = v.Title, by = v.By, length = v.Length });
 
     public string Title => State?.Title ?? ""; public string Url => State?.Url ?? ""; public bool Playing => State is { Paused: false }; public double At => State?.Position ?? 0; public double Length => State?.Duration ?? 0; public double Rate => State?.Rate ?? 1;
-    public bool Gone => line is null && Environment.TickCount64 - lostAt > Grace;
+    public bool Gone => line is null && Environment.TickCount64 - lostAt > patience;
     public bool Here => line is not null && Failed is null && State is { HasVideo: true };
 
     /// Ends when the line does. A first message was already read to learn whose it is.
@@ -39,19 +48,21 @@ public sealed class TabVideo(string id) : IPcPlayer
                     continue;
                 }
                 Data.Traffic.Add("tab messages", n);
-                if (n > 20000 || JsonSerializer.Deserialize<Message>(buf.AsSpan(0, n), Config.Json) is not { } m) break;
+                if (n > 60000 || JsonSerializer.Deserialize<Message>(buf.AsSpan(0, n), Config.Json) is not { } m) break;
                 if (tab is null) { if (m.Id is not { Length: > 0 and < 60 }) break; tab = find(m.Id); tab.line = w; if (tab.wanted) tab.Tell(new { @do = "start", quality = Config.Current.JpegQuality }); }
                 tab.Hear(m);
             }
         }
         catch (Exception e) when (e is WebSocketException or JsonException or IOException or OperationCanceledException or ObjectDisposedException) { } // the browser was closed
         if (tab is null || tab.line != w) return; tab.line = null; tab.lostAt = Environment.TickCount64; tab.Changed?.Invoke();
-        await Task.Delay(Grace + 100); tab.Changed?.Invoke();
+        await Task.Delay(tab.patience + 100); tab.Changed?.Invoke();
     }
     void Hear(Message m)
     {
+        if (m.List is { } l) { static List<Next> Good(List<Next>? of) => [.. (of ?? []).Where(v => v is { Id.Length: 11, Title: not null } && v.Id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')).Take(25)]; Upcoming = new(Good(l.Planned), Good(l.Queue), Good(l.More)); Listed = true; Changed?.Invoke(); return; }
+        if (m.Moving) { patience = Loading; return; } // the page loads the next video anew, which takes longer than a nap of the extension
         if (m.Fail is { } f) { Failed = f.Length > 200 ? f[..200] : f; Log.Write("tab picture: " + Failed); }
-        else { bool begins = m.Playing && m.Video && !Playing; if (m.Url != Url) Failed = null; /* the next video may do better */ State = new(m.Url ?? "", m.Title ?? "", m.Video, true, false, m.Time, m.Duration, !m.Playing, m.Rate > 0 ? m.Rate : 1, false, m.Captions); if (begins) { StartedAt = Ui.Engine.Now; Started?.Invoke(); } }
+        else { if (m.Url != Url) patience = Grace; bool begins = m.Playing && m.Video && !Playing; if (m.Url != Url) Failed = null; /* the next video may do better */ State = new(m.Url ?? "", m.Title ?? "", m.Video, true, false, m.Time, m.Duration, !m.Playing, m.Rate > 0 ? m.Rate : 1, false, m.Captions); if (begins) { StartedAt = Ui.Engine.Now; Started?.Invoke(); } }
         Changed?.Invoke();
     }
     /// The deck gets these files as they are, so they must be what it can show: 800x480, not progressive.

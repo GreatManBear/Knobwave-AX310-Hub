@@ -47,7 +47,7 @@ function report(gone) {
 }
 
 // ---- The line to Knobwave. It is open while a video plays; the picture is only sent while the deck shows it.
-const id = crypto.randomUUID(); let port = null, live = 0, quality = .85, grabbing = null, told = 0, pictured = 0;
+const kept = handoff(), id = kept?.id ?? crypto.randomUUID(); let port = null, live = 0, quality = .85, grabbing = null, told = 0, pictured = 0;
 function link() {
   if (port || !chrome.runtime?.id) return;
   port = chrome.runtime.connect({ name: 'video' }); port.onMessage.addListener(order); tell();
@@ -61,6 +61,9 @@ const captions = () => document.querySelector('.ytp-subtitles-button');
 function order(m) {
   const v = video();
   switch (m.do) {
+    case 'list': upNext(); break;
+    case 'open': play(m.id); break;
+    case 'plan': planned = planned.some(p => p.id === m.id) ? planned.filter(p => p.id !== m.id) : [...planned, { id: m.id, title: m.title, by: m.by, length: m.length }].slice(-10); upNext(); break;
     case 'start': quality = m.quality / 100; live++; grab(); break;
     case 'stop': live = 0; release(); break;
     case 'play': v?.play().catch(() => {}); break;
@@ -68,9 +71,48 @@ function order(m) {
     case 'seek': if (v) v.currentTime = Math.max(0, Math.min(m.time, v.duration || m.time)); break;
     case 'speed': if (v) { const s = [1, 1.25, 1.5, 2]; v.playbackRate = s[(s.indexOf(v.playbackRate) + 1) % s.length]; } break;
     case 'captions': captions()?.click(); setTimeout(tell, 100); break;
-    case 'next': document.querySelector('.ytp-next-button')?.click(); break;
+    case 'next': if (planned.length) play(planned[0].id); else document.querySelector('.ytp-next-button')?.click(); break;
   }
 }
+
+// ---- What comes next: read from the page only when the deck asks. What was picked on the deck goes first, then YouTube's own queue or
+// playlist, then its suggestions. YouTube changes its page now and then, so this looks for links to videos and little else.
+let planned = kept?.planned ?? [], leaving = '';
+const CARD = 'yt-lockup-view-model, ytd-compact-video-renderer, ytd-playlist-panel-video-renderer, ytd-rich-item-renderer, ytd-video-renderer';
+const videoId = url => /[?&]v=([\w-]{11})/.exec(url)?.[1] ?? '', cut = s => (s ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+function cards(where, most, skip) {
+  const all = [];
+  for (const c of document.querySelectorAll(where)) {
+    if (all.length >= most) break; const id = videoId(c.querySelector('a[href*="v="]')?.href ?? ''); if (!id || skip.has(id) || c.closest('ytd-ad-slot-renderer, [hidden]')) continue;
+    const words = [], walk = document.createTreeWalker(c, NodeFilter.SHOW_TEXT); while (walk.nextNode()) { const w = walk.currentNode.data.trim(); if (w) words.push(w); }
+    const h = c.querySelector('h3'), title = cut(h?.title || c.querySelector('#video-title')?.textContent || h?.textContent || c.querySelector('a[title]')?.title); if (!title) continue; skip.add(id);
+    all.push({ id, title, by: cut(c.querySelector('#byline, ytd-channel-name #text, .yt-content-metadata-view-model__metadata-row, .ytContentMetadataViewModelMetadataRow')?.textContent), length: words.find(w => /^\d+(:\d\d){1,2}$/.test(w)) ?? '' });
+  }
+  return all;
+}
+function upNext() {
+  const now = videoId(address()), skip = new Set([now]), panel = 'ytd-playlist-panel-renderer:not([hidden]) ytd-playlist-panel-video-renderer';
+  planned = planned.filter(p => p.id !== now); for (const p of planned) skip.add(p.id);
+  // of the queue only what is still to come
+  const row = [...document.querySelectorAll(panel)], at = row.findIndex(r => r.hasAttribute('selected') || videoId(r.querySelector('a[href*="v="]')?.href ?? '') === now);
+  for (const r of row.slice(0, at + 1)) skip.add(videoId(r.querySelector('a[href*="v="]')?.href ?? ''));
+  const queue = cards(panel, 25, skip), side = own() ? '#related, ytd-watch-next-secondary-results-renderer' : 'ytd-browse:not([hidden]), ytd-search:not([hidden])';
+  port?.postMessage({ list: { planned, queue, more: cards(`:is(${side}) :is(${CARD})`, 25, skip) } });
+}
+// Through the page's own link where there is one, so that the page, its queue and this line stay. Otherwise the page is loaded anew, and what
+// was picked and who this tab is goes along.
+function play(to) {
+  if (!/^[\w-]{11}$/.test(to) || leaving) return; leaving = to; planned = planned.filter(p => p.id !== to); port?.postMessage({ moving: true });
+  sessionStorage.setItem('knobwave', JSON.stringify({ id, planned, at: Date.now() })); const load = () => location.assign('/watch?v=' + to);
+  const a = [...document.querySelectorAll(`a[href*="v=${to}"]`)].find(a => a.closest(CARD)); if (a) a.click(); else load();
+  setTimeout(() => { if (videoId(location.href) !== to) load(); else { leaving = ''; sessionStorage.removeItem('knobwave'); } }, 3000);
+}
+function handoff() {
+  try { const k = JSON.parse(sessionStorage.getItem('knobwave')); sessionStorage.removeItem('knobwave'); return k && Date.now() - k.at < 30000 ? k : null; } catch { return null; }
+}
+// Just before the end, or YouTube would start one of its own choice.
+function ending(v) { if (planned.length && !leaving && Number.isFinite(v.duration) && v.duration > 5 && v.duration - v.currentTime < .6 && !document.querySelector('.ad-showing')) play(planned[0].id); }
+
 // The pictures come from the video as it plays, not from the screen: no page around it, and also when the tab is covered or behind another.
 const canvas = Object.assign(document.createElement('canvas'), { width: 800, height: 480 }), pen = canvas.getContext('2d', { alpha: false });
 function show(picture, w, h) {
@@ -113,6 +155,7 @@ for (const e of ['playing', 'pause', 'seeked', 'ended', 'volumechange', 'ratecha
 document.addEventListener('emptied', e => { if (e.target === grabbing?.v) release(); setTimeout(tell, 700); }, true);
 document.addEventListener('loadeddata', () => { if (live && !grabbing) grab(); tell(); }, true);
 document.addEventListener('timeupdate', e => {
+  if (planned.length && e.target === video()) ending(e.target);
   if (performance.now() - told > 12000) { link(); tell(); report(false); }
   if (live && e.target === video() && !e.target.paused && performance.now() - pictured > 1500) grab(); // whatever the reason: it plays and no picture comes
 }, true);

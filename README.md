@@ -47,6 +47,7 @@ Hold a tab on the deck to move or hide it. Tap the clock for music, brightness, 
 
 For YouTube in Chrome or Edge, add the browser extension: tray menu > **Install the Chrome button**. It lets the deck show
 the video that is already playing. Reload it in `chrome://extensions` after an update.
+**Up next**, on the video's own controls, lists YouTube's queue and suggestions: tap one to play it, or + to play it next.
 
 ## Buttons
 
