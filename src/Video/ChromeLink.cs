@@ -53,13 +53,14 @@ public sealed class ChromeLink : IDisposable
         try
         {
             if (!Known(c.Request) || c.Request.Url!.AbsolutePath != "/live") { c.Response.StatusCode = 403; c.Response.Close(); return; }
-            using var w = (await c.AcceptWebSocketAsync(null)).WebSocket; await TabVideo.Listen(w, id => tabs.GetOrAdd(id, _ => new(id))); foreach (var t in tabs.Values) if (t.Gone) tabs.TryRemove(t.Id, out _);
+            using var w = (await c.AcceptWebSocketAsync(null)).WebSocket; await TabVideo.Listen(w, id => tabs.GetOrAdd(id, New)); foreach (var t in tabs.Values) if (t.Gone) tabs.TryRemove(t.Id, out _);
         }
         catch (Exception e) { Log.Write("tab line: " + e.Message); }
     }
     static bool Known(HttpListenerRequest r) => r.IsLocal && r.Headers["Origin"] == "chrome-extension://" + ExtensionId;
-    /// The tab that plays this address, if it can send its picture itself; without an address, any that plays.
-    public TabVideo? Tab(string? url) => tabs.Values.FirstOrDefault(t => t.Here && (url is null ? t.Playing : t.Url == url || WebPlayer.Id(t.Url) is { Length: > 0 } x && x == WebPlayer.Id(url)));
+    TabVideo New(string id) { var t = new TabVideo(id); t.Started += () => Changed?.Invoke(); return t; }
+    /// The tab that plays this address, if it can send its picture itself; without an address, the one that began to play last.
+    public TabVideo? Tab(string? url) => tabs.Values.OrderByDescending(t => t.Playing).ThenByDescending(t => t.StartedAt).FirstOrDefault(t => t.Here && (url is null ? t.Playing : t.Url == url || WebPlayer.Id(t.Url) is { Length: > 0 } x && x == WebPlayer.Id(url)));
 
     async Task<int> Handle(HttpListenerRequest r)
     {

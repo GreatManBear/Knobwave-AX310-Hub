@@ -367,14 +367,14 @@ sealed class Engine : IDisposable
     /// Tests look here instead of opening the video.
     public Action<string, double, double?>? Played;
     /// What a browser on the PC is playing and the deck could take over: its title, or null.
-    public readonly PcVideo Pc = new(); public string? Offer => video.Shared ? null : Chrome.Now?.Title is { Length: > 0 } t ? t : Pc.Now;
+    public readonly PcVideo Pc = new(); public string? Offer => video.Shared ? video.Other?.Title : Chrome.Tab(null)?.Title is { Length: > 0 } tab ? tab : Chrome.Now?.Title is { Length: > 0 } t ? t : Pc.Now;
     void Share(string url, double at, double? volume, IPcPlayer pc) { Go(1); if (Played is { } p) p(url, at, volume); else video.Share(url, at, volume, pc); }
     /// The picture of the tab itself, where its page can send it.
     bool ShowTab(string? url) { if (Played is not null || Chrome.Tab(url) is not { } t) return false; Go(1); video.ShowTab(t); return true; }
     /// The video that could not be found before: is it within reach now, because its tab or its page was opened again? Its picture first, then its window.
     public bool Found(string title)
     {
-        if (ShowTab(Chrome.Now?.Url) || ShowTab(null)) return true; if (Pc.Now is null || !Windows().Any(w => w.Title.Contains(title, StringComparison.OrdinalIgnoreCase))) return false;
+        if (ShowTab(null) || ShowTab(Chrome.Now?.Url)) return true; if (Pc.Now is null || !Windows().Any(w => w.Title.Contains(title, StringComparison.OrdinalIgnoreCase))) return false;
         TakeOver(again: true); return true;
     }
     /// The tab could not send its picture after all: a second player that keeps in step.
@@ -389,7 +389,7 @@ sealed class Engine : IDisposable
     public void TakeOver() => TakeOver(false);
     void TakeOver(bool again) => Post(() =>
     {
-        if (video.Shared) { Go(1); return; } if (ShowTab(Chrome.Now?.Url) || ShowTab(null)) return; if (Chrome.Now is { } n && (Pc.Now is not { } plays || plays.Contains(n.Title, StringComparison.OrdinalIgnoreCase) || n.Title.Contains(plays, StringComparison.OrdinalIgnoreCase)) /* a page whose script lost touch may still tell of the last video */) { _ = Share(n); return; }
+        if (video.Shared) { if (video.Other is { } other) video.ShowTab(other); Go(1); return; } if (ShowTab(null) || ShowTab(Chrome.Now?.Url)) return; if (Chrome.Now is { } n && (Pc.Now is not { } plays || plays.Contains(n.Title, StringComparison.OrdinalIgnoreCase) || n.Title.Contains(plays, StringComparison.OrdinalIgnoreCase)) /* a page whose script lost touch may still tell of the last video */) { _ = Share(n); return; }
         if (Pc.Now is not { } title) { Go(1); video.OpenCopied(); return; }
         var windows = WindowList.Get(); if (!again) Toast("Looking for the video…", 5); _ = Task.Run(async () =>
         {
