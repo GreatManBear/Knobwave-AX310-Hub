@@ -10,7 +10,9 @@ public sealed class TabVideo(string id) : IPcPlayer
     sealed record Message(string? Id, string? Url, string? Title, double Time, double Duration, bool Playing, double Rate, bool Captions, bool Video, string? Fail);
     public string Id => id; public volatile PlayerState? State; public volatile byte[]? Frame; public volatile int FrameId;
     /// Why this tab cannot send its picture.
-    public volatile string? Failed; public event Action? Changed, Framed;
+    public volatile string? Failed; public event Action? Changed, Framed, Started;
+    /// When it last began to play. Of several tabs, the one that began last is the one being watched.
+    public double StartedAt { get; private set; } = -1;
     WebSocket? line; long lostAt = Environment.TickCount64; readonly SemaphoreSlim sending = new(1); volatile bool wanted; long hushed = -9999;
     /// How long a line may be gone: the browser puts the extension to sleep now and then, and the tab then calls again.
     const int Grace = 4000;
@@ -49,7 +51,7 @@ public sealed class TabVideo(string id) : IPcPlayer
     void Hear(Message m)
     {
         if (m.Fail is { } f) { Failed = f.Length > 200 ? f[..200] : f; Log.Write("tab picture: " + Failed); }
-        else { if (m.Url != Url) Failed = null; /* the next video may do better */ State = new(m.Url ?? "", m.Title ?? "", m.Video, true, false, m.Time, m.Duration, !m.Playing, m.Rate > 0 ? m.Rate : 1, false, m.Captions); }
+        else { bool begins = m.Playing && m.Video && !Playing; if (m.Url != Url) Failed = null; /* the next video may do better */ State = new(m.Url ?? "", m.Title ?? "", m.Video, true, false, m.Time, m.Duration, !m.Playing, m.Rate > 0 ? m.Rate : 1, false, m.Captions); if (begins) { StartedAt = Ui.Engine.Now; Started?.Invoke(); } }
         Changed?.Invoke();
     }
     /// The deck gets these files as they are, so they must be what it can show: 800x480, not progressive.

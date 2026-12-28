@@ -63,9 +63,9 @@ sealed class Photos(Engine e)
             Shown? got = null; bool only = false;
             try
             {
-                for (int turn = 0; turn < 2 && got is null && !only; turn++) // what is left of a round may be only the one that is showing, or nothing readable: then a new round
+                for (int turn = 0; turn < (Nightly ? 20 : 2) && got is null && !only; turn++) // what is left of a round may be only the one that is showing, or nothing readable: then a new round. For a night there is only one at a time, so a broken one leads to the next
                 {
-                    if (left.Count == 0) { left = List(); only = left.Count == 1 && left[0] == at; }
+                    if (left.Count == 0) { left = List(); if (left.Count == 0) break; only = left.Count == 1 && left[0] == at; }
                     for (int i = 0; got is null && left.Count > 0 && i < 50; i++) { string f = left[^1]; left.RemoveAt(left.Count - 1); if (f != at) got = Open(f); }
                 }
             }

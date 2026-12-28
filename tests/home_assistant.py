@@ -33,6 +33,8 @@ def serve(c):
         a=rd(2); n=a[1]&127
         if n==126: n=struct.unpack('>H',rd(2))[0]
         m=rd(4); d=bytes(x^m[i%4] for i,x in enumerate(rd(n)))
+        if a[0]&15==9:
+            with lk: c.sendall(b"\x8a"+bytes([len(d)])+d)
         if a[0]&15!=1: continue
         o=json.loads(d); t=o["type"]
         if t=="far-answer": near[0]({"type":"answer","answer":o["sdp"]}); continue

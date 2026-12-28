@@ -92,7 +92,7 @@ public sealed class LightShow
     public double Every { get; private set; } = .052;
 
     /// Starts the wave over, so a change on the Lights page also helps when the deck got stuck.
-    string chosen = ""; bool fresh;
+    string chosen = ""; bool fresh, told;
     void Chosen(string now, int pace) { if (now + pace == chosen) return; bool first = chosen == "", other = !chosen.StartsWith(now); chosen = now + pace; if (first) return; if (other) { Array.Clear(had); Array.Clear(sure); at = -1; } fresh = true; }
     /// After a reconnect nothing is known about the deck.
     public void Reset() { lock (gate) { engine = null; at = -1; last = null; stripHad = null; Array.Clear(had); Array.Clear(sure); Array.Fill(inked, true); foreach (var x in new[] { buttonsHad, ringsHad, fadesHad }) Array.Clear(x); } }
@@ -146,7 +146,7 @@ public sealed class LightShow
         if (w.Left <= 0) w = w with { Own = dark, Dials = null, Flash = false, Muted = false };
         lock (gate)
         {
-            string stripMode = Known(g.LightStrip, StripEffects), buttonMode = Known(g.ButtonLights, ButtonEffects), ringMode = Known(g.RingLights, RingEffects); Chosen($"{stripMode == "Wave"}/{buttonMode == "Wave"}/{(ringMode is "Snake" or "Wave" ? ringMode : "")}/", g.LightSpeed);
+            told = true; string stripMode = Known(g.LightStrip, StripEffects), buttonMode = Known(g.ButtonLights, ButtonEffects), ringMode = Known(g.RingLights, RingEffects); Chosen($"{stripMode == "Wave"}/{buttonMode == "Wave"}/{(ringMode is "Snake" or "Wave" ? ringMode : "")}/", g.LightSpeed);
             double bright = g.LightBrightness / 100.0 * (w.Left > 0 ? w.Left : 1), rate = .03 + g.LightSpeed * .025 /* turns a second */; int stripSpeed = speed = g.LightSpeed; SKColor stripColour = Colour(g.StripColour, theme);
             if (stripMode == "Windows") { (stripMode, stripColour, stripSpeed) = !w.Windows.On ? ("Off", stripColour, speed) : (w.Windows.Effect switch { 0 => "Steady", 1 => "Pulse", _ => "Wave" }, w.Windows.Colour ?? theme, w.Windows.Speed); }
             level = Math.Max(w.Sound, level * .72f); double beat = .06 + .94 * Math.Sqrt(Math.Clamp(level, 0, 1)), breath = 0;
@@ -230,7 +230,7 @@ public sealed class LightShow
     {
         lock (gate)
         {
-            if (last is not null) Learn(last, held); if (drawing >= 0) drew[drawing] = time; last = Pick(time);
+            if (!told) return null; if (last is not null) Learn(last, held); if (drawing >= 0) drew[drawing] = time; last = Pick(time);
             drawing = last is not null && last[3] == 0xC0 && last[5] == 1 && last[6] < 6 ? last[6] : -1; return last;
         }
     }

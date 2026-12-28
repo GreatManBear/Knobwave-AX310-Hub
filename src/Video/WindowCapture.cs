@@ -37,6 +37,8 @@ public sealed class WindowCapture : IDisposable
     {
         Window = hwnd; this.onFrame = onFrame;
         D3D11.D3D11CreateDevice(null, DriverType.Hardware, DeviceCreationFlags.BgraSupport, null!, out device!, out context!).CheckError(); shader = ToneShader.Try(device, context);
+        try
+        {
         using (var dxgi = device.QueryInterface<IDXGIDevice>())
         {
             Marshal.ThrowExceptionForHR(CreateDirect3D11DeviceFromDXGIDevice(dxgi.NativePointer, out var abi));
@@ -45,6 +47,8 @@ public sealed class WindowCapture : IDisposable
         item = GraphicsCaptureItem.TryCreateFromWindowId(new Windows.UI.WindowId((ulong)hwnd)) ?? throw new InvalidOperationException("this window cannot be captured");
         item.Closed += (_, _) => { Closed = true; onFrame(); };
         size = item.Size; lock (gate) (pool, session) = Begin(); Microsoft.Win32.SystemEvents.DisplaySettingsChanged += ScreenChanged;
+        }
+        catch { shader?.Dispose(); context.Dispose(); device.Dispose(); throw; } // a window that just went away: nothing of it may stay
     }
     (Direct3D11CaptureFramePool, GraphicsCaptureSession) Begin()
     {

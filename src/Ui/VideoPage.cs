@@ -20,7 +20,7 @@ sealed class VideoPage(Engine e) : Page(e)
     void StopCapture() { capture?.Dispose(); capture = null; seen = 0; }
 
     // New frames, player events and Chrome all wake the engine; only these need a timer.
-    public override int WaitMs => mode == Mode.Pick ? 2500 : mode == Mode.Tab ? overlay || seen == 0 ? 250 : 60000 : awaited is not null ? 500 : capture is null && FullScreen ? 300 : overlay || Shared && (unlike > 0 || Engine.Now < holdUntil) ? 250 : 60000;
+    public override int WaitMs => mode == Mode.Pick ? 2500 : otherSince > 0 ? 250 : mode == Mode.Tab ? overlay || seen == 0 ? 250 : 60000 : awaited is not null ? 500 : capture is null && FullScreen ? 300 : overlay || Shared && (unlike > 0 || Engine.Now < holdUntil) ? 250 : 60000;
 
     public void Play(string url, double time, double? volume = null) { Part(); url = WebPlayer.Normalise(url, time); if (volume is { } v) E.Web.Open(url, v); else E.Web.Open(url); StartWeb(); overlay = false; }
 
@@ -28,9 +28,26 @@ sealed class VideoPage(Engine e) : Page(e)
     // After "Only here" the player there waits, so that "To PC" can go on in the same tab.
     IPcPlayer? pc; string id = "", title = ""; double? loud; double unlike, holdUntil, followedAt; volatile bool moved;
     public bool Shared { get; private set; }
+    /// Another tab plays now, while the video shown here was stopped: that is the one being watched. One that was stopped already when it was
+    /// chosen stays, until something new begins.
+    public TabVideo? Other
+    {
+        get
+        {
+            if (!Shared || pc is not { } p) return null; if (p.Playing && !p.Gone) { played = true; return null; }
+            return E.Chrome.Tab(null) is { } o && o != p && (played || o.StartedAt > shownAt) ? o : null;
+        }
+    }
+    bool played; double shownAt, otherSince;
+    /// Stopping one and starting the next takes a moment, and so does a pause between two videos in the same tab.
+    bool Switched()
+    {
+        if (Other is not { } o) { otherSince = 0; return false; } if (otherSince == 0) otherSince = Engine.Now; if (Engine.Now - otherSince < .7 && !pc!.Gone) return false;
+        otherSince = 0; Log.Write("video: another tab plays now"); ShowTab(o); return true;
+    }
     public void Share(string url, double time, double? volume, IPcPlayer player)
     {
-        Part(); pc = player; pc.Changed += Moved; id = WebPlayer.Id(url); title = pc.Title; loud = volume; Shared = moved = true; unlike = holdUntil = 0;
+        Part(); pc = player; played = false; shownAt = Engine.Now; pc.Changed += Moved; id = WebPlayer.Id(url); title = pc.Title; loud = volume; Shared = moved = true; unlike = holdUntil = 0;
         E.Web.OpenQuiet(WebPlayer.Normalise(url, time)); StartWeb(); overlay = false;
     }
     // A video on the PC whose tab was hidden. Meanwhile the deck shows a search for it; once the video can be reached it comes by itself, unless you
@@ -45,19 +62,19 @@ sealed class VideoPage(Engine e) : Page(e)
     TabVideo? tab; double asked, none;
     public void ShowTab(TabVideo t)
     {
-        if (mode == Mode.Tab && tab == t) return; Part(); StopCapture(); awaited = null; E.Web.Call("pause()"); E.Web.Sleep(); pc = tab = t; t.Changed += Moved; t.Framed += E.Wake; Shared = true; mode = Mode.Tab; seen = 0; none = 0; asked = Engine.Now; overlay = typing = false; t.Start(); Log.Write("video: the picture of the PC's tab"); E.Redraw();
+        if (mode == Mode.Tab && tab == t) return; Part(); StopCapture(); awaited = null; E.Web.Call("pause()"); E.Web.Sleep(); pc = tab = t; played = false; shownAt = Engine.Now; t.Changed += Moved; t.Framed += E.Wake; Shared = true; mode = Mode.Tab; seen = 0; none = 0; asked = Engine.Now; overlay = typing = false; t.Start(); Log.Write("video: the picture of the PC's tab"); E.Redraw();
     }
     public override byte[]? Picture => mode == Mode.Tab && !overlay ? tab!.Frame : null;
     bool TickTab()
     {
-        var t = tab!; if (t.Gone) { CloseHere(); E.Toast("The video on your PC was closed"); return true; }
+        if (Switched()) return true; var t = tab!; if (t.Gone) { CloseHere(); E.Toast("The video on your PC was closed"); return true; }
         if (t.State is { HasVideo: false }) { if (none == 0) none = Engine.Now; if (Engine.Now - none > 3) { CloseHere(); E.Toast("The video on your PC was closed"); return true; } } else none = 0; // names and pages change in steps
         if (t.Failed is not null || seen == 0 && t.Frame is null && t.Playing && Engine.Now - asked > 4) { if (t.Failed is null) Log.Write("tab picture: " + (t.Failed = "none came")); Part(); ToPicker(); E.Instead(t); return true; }
         bool changed = moved && overlay; moved = false; if (overlay) { changed = true; if (Engine.Now - overlayAt > 5 && t.Playing) overlay = false; }
         if (t.Frame is not null && t.FrameId != seen) { seen = t.FrameId; changed = true; } return changed;
     }
     void Moved() { moved = true; E.Wake(); }
-    void Part() { if (pc is null) return; pc.Changed -= Moved; if (tab is not null) tab.Framed -= E.Wake; pc.Dispose(); pc = tab = null; Shared = false; }
+    void Part() { if (pc is null) return; pc.Changed -= Moved; if (tab is not null) tab.Framed -= E.Wake; pc.Dispose(); pc = tab = null; Shared = false; otherSince = 0; }
     /// Ends the video here, not on the PC.
     void CloseHere(bool leave = true) { bool web = tab is null; Part(); if (web) E.Web.Open("about:blank"); ToPicker(); if (leave) E.Done(); }
     void Follow(PlayerState? s)
@@ -101,7 +118,7 @@ sealed class VideoPage(Engine e) : Page(e)
         var s = E.Web.State;
         if (mode == Mode.Web)
         {
-            if (Came()) return true; if (Shared) { Follow(s); if (mode != Mode.Web) return true; }
+            if (Came() || Switched()) return true; if (Shared) { Follow(s); if (mode != Mode.Web) return true; }
             bool t = s is { Typing: true, Filled: false }; if (t != typing) { typing = t; keys.Reset(); changed = true; }
         }
         if (overlay) { changed = true; if (Engine.Now - overlayAt > 5 && !(Player && s!.Paused)) overlay = false; }

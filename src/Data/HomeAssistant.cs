@@ -63,9 +63,11 @@ public sealed class HomeAssistant : ISmartHome, IDisposable
         if (!url.Contains("://")) url = "http://" + url; var b = new UriBuilder(url.TrimEnd('/')); b.Scheme = b.Scheme is "https" or "wss" ? "wss" : "ws"; b.Path = b.Path.TrimEnd('/') + "/api/websocket"; return b.Uri;
     }
 
+    /// How often it is asked whether it is still there, and how long it has to answer. Without that, a lost connection would keep showing a door as locked.
+    public static (TimeSpan Every, TimeSpan Wait) Pulse = (TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(15));
     async Task Session(CancellationToken ct, Action up)
     {
-        using var ws = new ClientWebSocket(); ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
+        using var ws = new ClientWebSocket(); (ws.Options.KeepAliveInterval, ws.Options.KeepAliveTimeout) = Pulse;
         using (var limit = CancellationTokenSource.CreateLinkedTokenSource(ct)) { limit.CancelAfter(10000); await ws.ConnectAsync(SocketAddress(Secrets.Get("ha.url")), limit.Token); }
         socket = ws; id = 0; int getStates = 0, getAreas = 0, getDevices = 0, getEntities = 0; JsonArray? areaList = null, deviceList = null, entityList = null;
         while (await Receive(ws, ct) is { } m)

@@ -14,7 +14,7 @@ public static class Secrets
         lock (gate)
         {
             foreach (var (k, v) in items) if (v == "") All.Remove(k); else All[k] = v;
-            File.WriteAllBytes(FilePath, ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(All), null, DataProtectionScope.CurrentUser));
+            Config.Write(FilePath, ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(All), null, DataProtectionScope.CurrentUser));
         }
     }
 }
